@@ -1,0 +1,437 @@
+// @vitest-environment happy-dom
+// The pedalboard, knob, capture picker and stage screens.
+import { assert, describe, expect, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing"
+import { Locator, Story } from "effect/ui/testing"
+import type { LibraryItem, NodeState, ParamDesc, RigState, Telemetry } from "../src/shared/protocol.ts"
+import { AppMessage, AppNoDeps } from "../src/ui/App.ts"
+import { pickPlan } from "../src/ui/picker.ts"
+import {
+  calibrationDb,
+  captureOf,
+  filterItems,
+  groupItems,
+  initials,
+  liveScenes,
+  rankIrs,
+  sceneSummary,
+  sceneVarying,
+  stageSwitches,
+  stereoOut,
+  tileValues
+} from "../src/ui/rigInfo.ts"
+import { SendRpc } from "../src/ui/services.ts"
+import { tunerState } from "../src/ui/tuner.ts"
+
+const p = (id: string, value: number, extra: Partial<ParamDesc> = {}): ParamDesc => ({
+  id,
+  name: id,
+  unit: "",
+  min: 0,
+  max: 1,
+  default: 0.5,
+  kind: "continuous",
+  value,
+  ...extra
+})
+
+const node = (id: string, type: string, params: Array<ParamDesc>, extra: Partial<NodeState> = {}): NodeState => ({
+  id,
+  type,
+  inputs: 1,
+  outputs: 1,
+  bypass: false,
+  bypassable: type !== "input" && type !== "output",
+  params,
+  config: {},
+  asset: null,
+  info: {},
+  ...extra
+})
+
+const nam = (id: string, name: string, meta: Record<string, string>, level?: number): LibraryItem => ({
+  id,
+  kind: "nam",
+  name,
+  file: `/lib/nam/${id}.nam`,
+  size: 1,
+  added: "",
+  source: { kind: "upload" },
+  info: { family: "A2 (slimmable)", ...(level !== undefined ? { input_level_dbu: level } : {}), metadata: meta }
+})
+const ir = (id: string, name: string): LibraryItem => ({
+  id,
+  kind: "ir",
+  name,
+  file: `/lib/ir/${id}.wav`,
+  size: 1,
+  added: "",
+  source: { kind: "upload" },
+  info: { length_ms: 500, channels: 1 }
+})
+
+const library: Array<LibraryItem> = [
+  nam("c30", "94 Match C30 A 3 MV30", { gear_make: "Matchless C-30", modeled_by: "signaltheory", gear_type: "amp_cab", tone_type: "clean" }, 6.5),
+  nam("ac30di", "AC30-6 TB Nrm 3 DI", { gear_make: "VOX AC30", modeled_by: "signaltheory", gear_type: "amp", tone_type: "vox" }, 6.5),
+  nam("kilt", "Kilt X DRV", { gear_make: "JHS Kilt 10", modeled_by: "signaltheory", gear_type: "pedal" }, 6.5),
+  { ...nam("bare", "Old capture", {}), favourite: true },
+  ir("dc30", "TF MATCH DC30 G12H U87"),
+  ir("green", "TF AC30 2x12 G12M GREEN BETA 57")
+]
+
+const delay = node("dly", "delay", [
+  p("time_ms", 380, { unit: "ms", min: 1, max: 2000 }),
+  p("feedback", 0.4),
+  p("mix", 0.3),
+  { ...p("sync", 2, { kind: "choice", min: 0, max: 5 }), choices: ["free", "1/4", "dotted 1/8", "1/8", "1/4 triplet", "1/2"] },
+  p("bpm", 100, { unit: "BPM", min: 40, max: 240 })
+], { inputs: 2, outputs: 2 })
+
+const graph = {
+  generation: 1,
+  nodes: [
+    node("in", "input", [], { inputs: 0, outputs: 2 }),
+    node("od1", "drive", [p("drive", 0.35), p("tone", 0.55)], { bypass: true, ui: { label: "Drive 1" } }),
+    node("amp", "nam", [p("input_db", 0, { unit: "dB", min: -24, max: 24, default: 0 }), p("interface_dbu", 12.5, { unit: "dBu", min: -10, max: 30 })], {
+      asset: { path: "/lib/nam/c30.nam" },
+      info: { family: "A2 (slimmable)", calibration_db: 6 }
+    }),
+    node("cab", "ir", [p("mix", 1)], { outputs: 2 }),
+    delay,
+    node("verb", "ambient", [p("mix", 0.55), p("decay_s", 12, { unit: "s", min: 0.5, max: 30 })], { inputs: 2, outputs: 2 }),
+    node("out", "output", [], { inputs: 2, outputs: 2 })
+  ],
+  edges: [
+    { from: "in:0", to: "od1:0" },
+    { from: "od1:0", to: "amp:0" },
+    { from: "amp:0", to: "cab:0" },
+    { from: "cab:0", to: "dly:0" },
+    { from: "cab:1", to: "dly:1" },
+    { from: "dly:0", to: "verb:0" },
+    { from: "dly:1", to: "verb:1" },
+    { from: "verb:0", to: "out:0" },
+    { from: "verb:1", to: "out:1" }
+  ]
+}
+
+const scene = (name: string, mix: number, decay: number, od1Off: boolean) => ({
+  name,
+  params: { verb: { mix, decay_s: decay }, dly: { mix: 0.3, feedback: 0.4 } },
+  bypass: { od1: od1Off, cab: false }
+})
+
+const rig: RigState = {
+  engine: { connected: true, error: null, status: {} },
+  graph,
+  preset: { id: "p1", name: "Sunday AM", dirty: false, scene: 1, scenes: [scene("CLN", 0.28, 4.5, true), scene("PAD", 0.55, 12, true), scene("LD", 0.3, 5, false)] },
+  presets: [{ id: "p0", name: "Early", updated: "" }, { id: "p1", name: "Sunday AM", updated: "" }, { id: "p2", name: "Evening", updated: "" }],
+  templates: [],
+  catalog: [
+    { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
+    { type: "ir", label: "Cabinet IR", category: "cab", description: "", params: [] },
+    { type: "delay", label: "Stereo delay", category: "time", description: "", params: [] },
+    { type: "ambient", label: "Ambient reverb", category: "time", description: "", params: [] },
+    { type: "drive", label: "Drive", category: "drive", description: "", params: [] }
+  ],
+  library,
+  midi: { mappings: [], learning: null, last: null },
+  tone3000: { configured: false, connected: false },
+  notice: null
+}
+
+const telemetry: Telemetry = {
+  callbacks: 1, xruns: 0, deadline_misses: 0, rt_allocations: 0, graph_swaps: 0, bad_block_sizes: 0, generation: 1,
+  sample_rate: 48000, block_size: 64, host_block: 64, period_us: 1333, dsp_avg_us: 100, dsp_max_us: 200,
+  load_avg_pct: 7, load_max_pct: 12, state: "running", muted: false,
+  inputs: [{ peak: 0.1, clips: 0 }], outputs: [{ peak: 0.3, clips: 0 }, { peak: 0.3, clips: 0 }], output_overs: [0, 0]
+}
+const loaded = { rig, telemetry, connected: true }
+const lastReq = (s: { pending: ReadonlyArray<{ command: { args: unknown } }> }) =>
+  (s.pending[s.pending.length - 1]!.command.args as { req: Record<string, unknown> }).req
+
+describe("rig helpers", () => {
+  it("reads what a capture is from its metadata", () => {
+    const c = captureOf(library[1]!)
+    assert.strictEqual(c.gear, "amp")
+    assert.strictEqual(c.make, "VOX AC30")
+    assert.strictEqual(calibrationDb(c, 12.5), 6)
+    assert.strictEqual(calibrationDb({ ...c, levelDbu: -30 }, 12.5), 24) // clamped like the engine
+    assert.isNull(calibrationDb(captureOf(library[3]!), 12.5))
+  })
+
+  it("filters by words and by kind, and groups by gear", () => {
+    const nams = library.filter((i) => i.kind === "nam")
+    assert.deepStrictEqual(filterItems(nams, "ac30 vox", "all").map((i) => i.id), ["ac30di"])
+    assert.deepStrictEqual(filterItems(nams, "", "pedal").map((i) => i.id), ["kilt"])
+    assert.deepStrictEqual(filterItems(nams, "", "amp").map((i) => i.id), ["ac30di"])
+    assert.deepStrictEqual(filterItems(nams, "", "favourite").map((i) => i.id), ["bare"])
+    assert.deepStrictEqual(groupItems(nams).map((g) => g.group), [
+      "Matchless C-30 · signaltheory",
+      "VOX AC30 · signaltheory",
+      "JHS Kilt 10 · signaltheory",
+      "Other"
+    ])
+    assert.strictEqual(initials(library[1]!), "AC30")
+    assert.strictEqual(initials(library[2]!), "JK")
+  })
+
+  it("suggests the IR that shares words with the capture", () => {
+    const irs = library.filter((i) => i.kind === "ir")
+    assert.strictEqual(rankIrs(irs, library[1]!)[0]!.id, "green")
+  })
+
+  it("marks params that change between scenes, reading the active one live", () => {
+    // Stored PAD still says mix 0.55, but the rig moved: the live value wins.
+    const live = { ...rig, graph: { ...graph, nodes: graph.nodes.map((n) => (n.id === "verb" ? { ...n, params: [p("mix", 0.9), p("decay_s", 12)] } : n)) } }
+    assert.strictEqual(liveScenes(live)[1]!.params.verb!.mix, 0.9)
+    assert.strictEqual(liveScenes(live)[0]!.params.verb!.mix, 0.28)
+    assert.deepStrictEqual([...sceneVarying(rig.preset.scenes, "verb")].sort(), ["decay_s", "mix"])
+    assert.strictEqual(sceneVarying(rig.preset.scenes, "dly").size, 0)
+  })
+
+  it("summarises a scene and picks the stage footswitches", () => {
+    assert.deepStrictEqual(sceneSummary(rig.preset.scenes[2]!, graph, rig), [
+      "Drive 1",
+      "Amp · 94 Match C30 A 3 MV30",
+      "Cab · IR",
+      "Delay 30% · fb 40%",
+      "Ambient 5 s"
+    ])
+    assert.deepStrictEqual(stageSwitches(graph).map((n) => n.id), ["od1", "dly", "verb"])
+  })
+
+  it("knows mono from stereo and what a tile shows", () => {
+    assert.isFalse(stereoOut(graph, "amp"))
+    assert.isTrue(stereoOut(graph, "cab"))
+    assert.deepStrictEqual(tileValues(delay), [["Echo", "450 ms"], ["Mix", "30%"]])
+  })
+})
+
+describe("knobs", () => {
+  it.effect("dragging up raises the value and sends it; a tap opens the options", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.PressedKnob({ node: "verb", param: "mix", y: 400 }))
+      assert.include(s.model.drag, { node: "verb", param: "mix", value: 0.55, moved: false })
+      s.send(AppMessage.DraggedKnob({ y: 398, fine: false })) // jitter: nothing sent
+      assert.strictEqual(s.pending.length, 0)
+      s.send(AppMessage.DraggedKnob({ y: 356, fine: false })).expectExact(SendRpc)
+      const req = lastReq(s)
+      assert.strictEqual(req._tag, "SetParam")
+      expect(req.value as number).toBeCloseTo(0.75, 2) // 44 px of 220 = +20 %
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.ReleasedKnob())
+      assert.isNull(s.model.drag)
+      assert.isNull(s.model.knobMenu)
+
+      s.send(AppMessage.PressedKnob({ node: "verb", param: "mix", y: 400 }))
+      s.send(AppMessage.ReleasedKnob())
+      assert.deepStrictEqual(s.model.knobMenu, { node: "verb", param: "mix" })
+    }))
+
+  it.effect("Shift turns four times finer", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.PressedKnob({ node: "verb", param: "mix", y: 400 }))
+      s.send(AppMessage.DraggedKnob({ y: 356, fine: true })).expectExact(SendRpc)
+      expect(lastReq(s).value as number).toBeCloseTo(0.6, 2)
+      s.resolve(SendRpc, null)
+    }))
+
+  it.effect("a drag whose knob went away ends at the next release anywhere", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.SelectedNode({ id: "verb" }))
+      s.send(AppMessage.PressedKnob({ node: "verb", param: "mix", y: 400 }))
+      s.send(AppMessage.PointerUpAnywhere()) // the knob is still there: its own pointerup decides
+      assert.isNotNull(s.model.drag)
+      s.send(AppMessage.SelectedTab({ tab: "stage" })) // a second finger changes tab
+      assert.isNull(s.model.drag)
+      s.send(AppMessage.SelectedTab({ tab: "rig" }))
+      s.send(AppMessage.PressedKnob({ node: "verb", param: "mix", y: 400 }))
+      s.send(AppMessage.SelectedNode({ id: "dly" }))
+      assert.isNull(s.model.drag)
+      s.send(AppMessage.SelectedNode({ id: "verb" }))
+      s.send(AppMessage.PressedKnob({ node: "gone", param: "mix", y: 400 })) // removed by another client
+      s.send(AppMessage.PointerUpAnywhere())
+      assert.isNull(s.model.drag)
+    }))
+
+  it.effect("the editor shows knobs, scene marks and the scene table", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", telemetry).loaded("connected", true)
+        .click(HtmlLocator.role("button", { name: "Ambient reverb verb" }))
+        .expect(HtmlLocator.role("slider", { name: "mix" })).toExist()
+        .expect(Locator.text("2 set per scene · now PAD")).toExist()
+        .expect(Locator.text("12.00 s")).toExist()
+        .expect(HtmlLocator.role("img", { name: "Tail: 12.0 s to silence" })).toExist()
+    }))
+})
+
+describe("capture picker", () => {
+  it.effect("an amp-only capture loads with the suggested cab IR, in one step", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.OpenedPicker({ node: "amp" }))
+      assert.strictEqual(s.model.sheet, "picker")
+      assert.strictEqual(s.model.picker?.item, "c30") // the loaded one
+      s.send(AppMessage.PressedPickItem({ id: "ac30di" }))
+      assert.strictEqual(s.model.picker?.ir, "green")
+      s.send(AppMessage.PressedPickLoad()).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), {
+        _tag: "AssignAssets",
+        assets: [{ node: "amp", item: "ac30di" }, { node: "cab", item: "green" }],
+        bypass: []
+      })
+      assert.isNull(s.model.sheet)
+      s.resolve(SendRpc, null)
+    }))
+
+  it("an amp + cab capture switches a running Cabinet IR off; a pedal just loads", () => {
+    const picker = { node: "amp", query: "", filter: "all" as const, item: "c30", ir: null }
+    assert.deepStrictEqual(pickPlan(rig, picker)?.bypass, [{ node: "cab", bypass: true }])
+    assert.deepStrictEqual(pickPlan(rig, { ...picker, item: "kilt" })?.bypass, [])
+    const cabOff = { ...rig, graph: { ...graph, nodes: graph.nodes.map((n) => (n.id === "cab" ? { ...n, bypass: true } : n)) } }
+    assert.deepStrictEqual(pickPlan(cabOff, { ...picker, item: "ac30di", ir: "dc30" })?.bypass, [{ node: "cab", bypass: false }])
+  })
+
+  it("\"No IR\" for an amp-only capture switches a running cab off rather than keep the old IR", () => {
+    const picker = { node: "amp", query: "", filter: "all" as const, item: "ac30di", ir: null }
+    assert.deepStrictEqual(pickPlan(rig, picker), {
+      assets: [{ node: "amp", item: "ac30di" }],
+      bypass: [{ node: "cab", bypass: true }],
+      label: "Load amp · Cab IR off"
+    })
+    const cabOff = { ...rig, graph: { ...graph, nodes: graph.nodes.map((n) => (n.id === "cab" ? { ...n, bypass: true } : n)) } }
+    assert.deepStrictEqual(pickPlan(cabOff, picker)?.bypass, [])
+    assert.strictEqual(pickPlan(cabOff, picker)?.label, "Load amp (no cab)")
+  })
+
+  it.effect("a plain load is a single AssignAsset", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.OpenedPicker({ node: "amp" }))
+      s.send(AppMessage.PressedPickItem({ id: "kilt" }))
+      s.send(AppMessage.PressedPickLoad()).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "AssignAsset", node: "amp", item: "kilt" })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedFavourite({ id: "kilt", on: true })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetFavourite", id: "kilt", on: true })
+      s.resolve(SendRpc, null)
+    }))
+
+  it.effect("the sheet searches, filters and explains the missing cab", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", telemetry).loaded("connected", true)
+        .click(HtmlLocator.role("button", { name: "NAM amp amp" }))
+        .click(HtmlLocator.role("button", { name: "Choose capture…" }))
+        .expect(HtmlLocator.role("dialog", { name: "Choose a file" })).toExist()
+        .expect(Locator.text("VOX AC30 · signaltheory")).toExist()
+        .click(HtmlLocator.role("button", { name: "Pedals 1" }))
+        .expect(HtmlLocator.role("button", { name: "Kilt X DRV" })).toExist()
+        .expect(HtmlLocator.role("button", { name: "AC30-6 TB Nrm 3 DI" })).toBeAbsent()
+        .click(HtmlLocator.role("button", { name: "All 4" }))
+        .click(HtmlLocator.role("button", { name: "AC30-6 TB Nrm 3 DI" }))
+        .expect(Locator.text("This capture has no cab.")).toExist()
+        .expect(HtmlLocator.role("button", { name: "Load amp + cab IR" })).toExist()
+    }))
+})
+
+describe("stage mode", () => {
+  it.effect("shows scenes with what is on, footswitches and a big TAP", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", telemetry).loaded("connected", true)
+        .click(HtmlLocator.role("tab", { name: "Stage" }))
+        .expect(HtmlLocator.role("button", { name: "Scene PAD" })).toExist()
+        .expect(Locator.text("Ambient 12 s")).toExist()
+        .expect(HtmlLocator.role("button", { name: "Enable od1" })).toExist()
+        .expect(HtmlLocator.role("button", { name: "Tap tempo for dly" })).toExist()
+        .expect(Locator.text("STAGE MODE · LOCKED")).toExist()
+    }))
+
+  it.effect("number keys stomp the footswitches, T taps, arrows step presets", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.PressedStageSwitch({ index: 0 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetBypass", node: "od1", bypass: false })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedStageSwitch({ index: 9 }))
+      assert.strictEqual(s.pending.length, 0)
+      s.send(AppMessage.PressedStageTap()).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "Tap", node: "dly" })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedStageScene({ index: 2 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SelectScene", index: 2 })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedStageScene({ index: 3 })) // only three scenes: D does nothing
+      assert.strictEqual(s.pending.length, 0)
+      s.send(AppMessage.PressedPresetStep({ delta: 1 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "LoadPreset", id: "p2" })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedPresetStep({ delta: -2 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "LoadPreset", id: "p2" }) // wraps: 1 - 2 -> 2
+      s.resolve(SendRpc, null)
+    }))
+})
+
+describe("tuner", () => {
+  const tuning = (cents: number): Telemetry => ({
+    ...telemetry,
+    muted: false,
+    tuner: { hz: 110 * Math.pow(2, cents / 1200), level_db: -20, channel: 0, muting: true, clarity: 0.99, note: "A", octave: 2, cents }
+  })
+
+  it("reads a note, its cents and whether it is in tune", () => {
+    const s = tunerState(tuning(-12).tuner)
+    assert.strictEqual(s.kind, "note")
+    if (s.kind !== "note") return
+    assert.isFalse(s.inTune)
+    expect(s.needle).toBeCloseTo(38, 5)
+    assert.isTrue((tunerState(tuning(2).tuner) as { inTune: boolean }).inTune)
+    assert.strictEqual(tunerState({ hz: 0, level_db: -90, channel: 0, muting: true }).kind, "listening")
+    assert.strictEqual(tunerState(undefined).kind, "off")
+  })
+
+  it.effect("the top bar button and the U key switch the tuner", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, loaded)
+      s.send(AppMessage.PressedTuner({ on: true })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "Tuner", on: true })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedStageTuner()).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "Tuner", on: true }) // telemetry says it is off
+      s.resolve(SendRpc, null)
+    }))
+
+  it.effect("while tuning, a strip shows the note under the top bar and the stage card fills in", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", tuning(-12)).loaded("connected", true)
+        .expect(HtmlLocator.role("status", { name: "Tuner" })).toExist()
+        .expect(Locator.text("A2")).toExist()
+        .expect(Locator.text("−12¢ · 109.2 Hz")).toExist()
+        .expect(HtmlLocator.role("button", { name: "Tuner" })).toExist()
+        .click(HtmlLocator.role("tab", { name: "Stage" }))
+        .expect(Locator.text("TUNER · OUTPUT MUTED")).toExist()
+        .expect(HtmlLocator.role("img", { name: "-12 cents" })).toExist()
+    }))
+
+  it.effect("a reading that rounds to zero cents never shows a minus sign", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", tuning(-0.4)).loaded("connected", true)
+        .expect(Locator.text("0¢ · 110.0 Hz")).toExist()
+        .expect(HtmlLocator.role("img", { name: "0 cents" })).toExist()
+    }))
+})

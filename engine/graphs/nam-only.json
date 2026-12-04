@@ -1,0 +1,5 @@
+{
+  "meta": {"name": "Bench: single NAM model, mono to both outputs"},
+  "nodes": [ {"id": "in", "type": "input"}, {"id": "amp", "type": "nam", "asset": {"path": "${OPENAMP_MODEL}"}}, {"id": "out", "type": "output"} ],
+  "edges": [ {"from": "in:0", "to": "amp:0"}, {"from": "amp:0", "to": "out:0"}, {"from": "amp:0", "to": "out:1"} ]
+}

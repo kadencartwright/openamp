@@ -1,0 +1,262 @@
+#include "helpers.h"
+#include "node_factory.h"
+#include "nodes/basic_nodes.h"
+#include "nodes/fx_nodes.h"
+#include "nodes/ir_node.h"
+
+using namespace openamp;
+using namespace openamp::test;
+
+TEST_CASE("Gate closes on silence-level noise and opens on playing") {
+  GateNode g("g", 1);
+  g.setParam("threshold_db", -50.f);
+  g.prepare(48000, 64);
+  std::vector<float> x(48000, 0.f);
+  std::uint32_t r = 5;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    r = r * 1664525u + 1013904223u;
+    x[i] = 0.0005f * (float(r >> 8) / float(1u << 24) - 0.5f);  // ~ -72 dBFS hum/hiss
+  }
+  auto pluck = synthGuitarDI(48000, 0.5);
+  for (std::size_t i = 0; i < pluck.size(); ++i) x[24000 + i] += pluck[i];
+  auto y = runNode(g, {x});
+  CHECK(rms(y[0], 12000, 23000) < rms(x, 12000, 23000) * 0.01);  // >40 dB reduction while closed
+  CHECK(rms(y[0], 24500, 30000) > rms(x, 24500, 30000) * 0.9);   // transparent while open
+}
+
+TEST_CASE("Delay places the echo at the set time, L/R independent without ping-pong") {
+  DelayNode d("d");
+  d.setParam("time_ms", 10.f);
+  d.setParam("spread_ms", 0.f);
+  d.setParam("feedback", 0.f);
+  d.setParam("mix", 1.f);
+  d.prepare(48000, 64);
+  std::vector<float> l(4800, 0.f), r(4800, 0.f);
+  l[0] = 1.f;
+  auto y = runNode(d, {l, r});
+  std::size_t argmax = 0;
+  for (std::size_t i = 0; i < y[0].size(); ++i)
+    if (std::fabs(y[0][i]) > std::fabs(y[0][argmax])) argmax = i;
+  CHECK(argmax == 480);
+  CHECK(peak(y[1]) == 0.f);  // nothing leaks into the right channel
+}
+
+TEST_CASE("Ping-pong delay alternates channels") {
+  DelayNode d("d");
+  d.setParam("time_ms", 10.f);
+  d.setParam("spread_ms", 0.f);
+  d.setParam("feedback", 0.5f);
+  d.setParam("mix", 1.f);
+  d.setParam("tone_hz", 20000.f);
+  d.setParam("ping_pong", 1.f);
+  d.prepare(48000, 64);
+  std::vector<float> l(9600, 0.f), r(9600, 0.f);
+  l[0] = 1.f;
+  auto y = runNode(d, {l, r});
+  CHECK(peak(y[0], 470, 500) > 0.3f);   // first echo left
+  CHECK(peak(y[1], 950, 990) > 0.1f);   // second echo right
+  CHECK(peak(y[1], 470, 500) < 1e-3f);
+}
+
+TEST_CASE("Reverb decays, stays finite and keeps a dry-only right channel silent at mix 0") {
+  ReverbNode rv("r");
+  rv.setParam("decay_s", 1.0f);
+  rv.setParam("mix", 1.f);
+  rv.setParam("predelay_ms", 0.f);
+  rv.prepare(48000, 64);
+  std::vector<float> l(48000 * 3, 0.f), r(48000 * 3, 0.f);
+  for (int i = 0; i < 480; ++i) l[i] = synthSine(48000, 0.01, 440, 0.5f)[i];
+  auto y = runNode(rv, {l, r});
+  CHECK(allFinite(y[0]));
+  CHECK(allFinite(y[1]));
+  const double early = rms(y[0], 2400, 9600), late = rms(y[0], 48000 * 2, 48000 * 3);
+  CHECK(early > 1e-4);
+  CHECK(late < early * 0.01);  // > 40 dB down after ~2 s with RT60 = 1 s
+  CHECK(rms(y[1], 2400, 9600) > 1e-5);  // stereo spread from a left-only input
+
+  ReverbNode dry("r2");
+  dry.setParam("mix", 0.f);
+  dry.prepare(48000, 64);
+  auto z = runNode(dry, {l, r});
+  CHECK(peak(z[1]) == 0.f);
+}
+
+TEST_CASE("Output node: safety clip limits overs and counts them before the clipper") {
+  OutputNode o("out", 2);
+  o.setParam("dc_block", 0.f);
+  o.prepare(48000, 64);
+  auto loud = synthSine(48000, 0.1, 100, 1.5f);
+  std::vector<float> quiet(loud.size(), 0.f);
+  auto y = runNode(o, {loud, quiet});
+  CHECK(peak(y[0]) <= 1.f);
+  CHECK(o.preClip[0].takeClips() > 0);
+  CHECK(o.preClip[1].takeClips() == 0);
+  CHECK(peak(y[1]) == 0.f);
+}
+
+TEST_CASE("EQ at flat settings is transparent") {
+  EqNode e("eq", 1);
+  e.prepare(48000, 64);
+  auto x = synthSine(48000, 0.5, 1000, 0.5f);
+  auto y = runNode(e, {x});
+  CHECK(rms(y[0], 4800) == doctest::Approx(rms(x, 4800)).epsilon(0.02));
+}
+
+TEST_CASE("IR node: crossfaded IR swap, mono and stereo outputs, resampling") {
+  IrNode ir("cab", true);
+  ir.prepare(48000, 64);
+  ir.loadAsset(json{{"path", synthIrFile(100, 44100)}});
+  auto info = ir.info();
+  CHECK(info["resampled"] == true);
+  CHECK(info["file_sample_rate"] == 44100.0);
+  auto x = synthGuitarDI(48000, 1.0);
+  auto y = runNode(ir, {x});
+  CHECK(rms(y[0]) > 0.01);
+  CHECK(y[0] == y[1]);  // mono IR duplicated to both outputs
+  CHECK_THROWS_AS(ir.loadAsset(json{{"path", "/nonexistent.wav"}}), std::exception);
+}
+
+TEST_CASE("Catalog lists built-in node types with parameters") {
+  auto cat = nodeCatalog();
+  std::set<std::string> types;
+  for (auto& t : cat) types.insert(t["type"].get<std::string>());
+  for (const char* t : {"gate", "gain", "nam", "ir", "eq", "pan", "delay", "reverb", "ambient", "drive", "chorus"}) CHECK(types.count(t));
+  CHECK_THROWS(createNode("x", "nope", json::object()));
+}
+
+namespace {
+// Amplitude of one frequency component (Goertzel, Hann window).
+double toneLevel(const std::vector<float>& x, std::size_t from, std::size_t len, double hz, double sr = 48000) {
+  const double w = 2.0 * M_PI * hz / sr, c = 2.0 * std::cos(w);
+  double s1 = 0, s2 = 0, wsum = 0;
+  for (std::size_t i = 0; i < len; ++i) {
+    const double win = 0.5 - 0.5 * std::cos(2.0 * M_PI * double(i) / double(len - 1));
+    wsum += win;
+    const double s0 = double(x[from + i]) * win + c * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return 2.0 * std::sqrt(std::max(0.0, s1 * s1 + s2 * s2 - c * s1 * s2)) / wsum;
+}
+double db(double a) { return 20.0 * std::log10(std::max(a, 1e-12)); }
+}  // namespace
+
+TEST_CASE("Drive: level-compensated, more harmonics with more drive, voicings differ") {
+  auto x = synthSine(48000, 1.0, 220, 0.25f);  // -12 dBFS, a typical DI peak
+  auto run = [&](float drive, int voicing) {
+    DriveNode d("od");
+    d.setParam("drive", drive);
+    d.setParam("voicing", float(voicing));
+    d.setParam("tone", 1.f);
+    d.prepare(48000, 64);
+    return runNode(d, {x})[0];
+  };
+  for (int v = 0; v < 3; ++v) {
+    auto lo = run(0.f, v), hi = run(1.f, v);
+    CAPTURE(v);
+    CHECK(allFinite(lo));
+    CHECK(allFinite(hi));
+    // Third-harmonic distortion grows with drive.
+    const double h3lo = toneLevel(lo, 9600, 32768, 660) / toneLevel(lo, 9600, 32768, 220);
+    const double h3hi = toneLevel(hi, 9600, 32768, 660) / toneLevel(hi, 9600, 32768, 220);
+    CHECK(h3hi > h3lo * 3.0);
+  }
+  // Crunch is asymmetric: it makes even harmonics; the symmetric voicings barely do.
+  auto crunch = run(0.8f, 2), transparent = run(0.8f, 0);
+  const double h2c = toneLevel(crunch, 9600, 32768, 440) / toneLevel(crunch, 9600, 32768, 220);
+  const double h2t = toneLevel(transparent, 9600, 32768, 440) / toneLevel(transparent, 9600, 32768, 220);
+  CHECK(h2c > h2t * 10.0);
+}
+
+TEST_CASE("Drive: switching it on or turning up Drive barely changes the level of a guitar") {
+  auto x = synthGuitarDI(48000, 2.0);
+  for (int v = 0; v < 3; ++v)
+    for (float dr : {0.f, 0.5f, 1.f}) {
+      DriveNode d("od");
+      d.setParam("drive", dr);
+      d.setParam("voicing", float(v));
+      d.prepare(48000, 64);
+      auto y = runNode(d, {x})[0];
+      CAPTURE(v);
+      CAPTURE(dr);
+      const double change = db(rms(y, 4800)) - db(rms(x, 4800));
+      CHECK(change > -3.0);
+      CHECK(change < 4.0);
+    }
+}
+
+TEST_CASE("Drive: mid boost voicing cuts lows relative to transparent") {
+  std::vector<float> x(48000);
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = 0.02f * float(std::sin(2.0 * M_PI * 100.0 * double(i) / 48000.0) + std::sin(2.0 * M_PI * 750.0 * double(i) / 48000.0));
+  auto run = [&](int voicing) {
+    DriveNode d("od");
+    d.setParam("drive", 0.f);
+    d.setParam("voicing", float(voicing));
+    d.prepare(48000, 64);
+    return runNode(d, {x})[0];
+  };
+  auto t = run(0), m = run(1);
+  const double tiltT = toneLevel(t, 9600, 32768, 750) / toneLevel(t, 9600, 32768, 100);
+  const double tiltM = toneLevel(m, 9600, 32768, 750) / toneLevel(m, 9600, 32768, 100);
+  CHECK(db(tiltM) - db(tiltT) > 6.0);
+}
+
+TEST_CASE("Drive: anti-aliased clipping keeps aliases well below the signal") {
+  // A 7 kHz tone driven hard: true harmonics are at 14, 21 kHz; anything at
+  // 1 kHz or 6 kHz is aliasing (49 kHz -> 1 kHz, 42 kHz -> 6 kHz).
+  auto x = synthSine(48000, 1.0, 7000, 0.25f);
+  DriveNode d("od");
+  d.setParam("drive", 1.f);
+  d.setParam("voicing", 2.f);
+  d.setParam("tone", 1.f);
+  d.prepare(48000, 64);
+  auto y = runNode(d, {x})[0];
+  const double fund = toneLevel(y, 9600, 32768, 7000);
+  const double alias = std::max(toneLevel(y, 9600, 32768, 1000), toneLevel(y, 9600, 32768, 6000));
+  MESSAGE("drive alias level: " << db(alias / fund) << " dB re fundamental");
+  CHECK(db(alias / fund) < -36.0);  // measured: about -40 dB
+}
+
+TEST_CASE("Chorus: mix 0 is transparent; a mono input becomes stereo") {
+  auto x = synthGuitarDI(48000, 1.0);
+  {
+    ChorusNode c("ch");
+    c.setParam("mix", 0.f);
+    c.prepare(48000, 64);
+    auto y = runNode(c, {x, x});
+    for (std::size_t i = 0; i < x.size(); i += 97) REQUIRE(y[0][i] == doctest::Approx(x[i]).epsilon(1e-6));
+  }
+  ChorusNode c("ch");
+  c.setParam("mix", 0.5f);
+  c.setParam("depth", 0.6f);
+  c.setParam("width", 1.f);
+  c.prepare(48000, 64);
+  auto y = runNode(c, {x, x});
+  CHECK(allFinite(y[0]));
+  CHECK(allFinite(y[1]));
+  double diff = 0, sum = 0;
+  for (std::size_t i = 4800; i < x.size(); ++i) {
+    diff += std::pow(double(y[0][i] - y[1][i]), 2);
+    sum += std::pow(double(y[0][i] + y[1][i]), 2);
+  }
+  CHECK(diff / sum > 0.01);  // L and R differ: stereo width from a mono source
+  CHECK(std::fabs(db(rms(y[0], 4800)) - db(rms(x, 4800))) < 3.0);
+}
+
+TEST_CASE("Delay sync: dotted eighth at 100 BPM puts the echo at 450 ms") {
+  DelayNode d("d");
+  d.setParam("sync", 2.f);  // dotted 1/8
+  d.setParam("bpm", 100.f);
+  d.setParam("spread_ms", 0.f);
+  d.setParam("feedback", 0.f);
+  d.setParam("mix", 1.f);
+  d.prepare(48000, 64);
+  std::vector<float> l(48000, 0.f);
+  l[0] = 1.f;
+  auto y = runNode(d, {l, l});
+  std::size_t argmax = 0;
+  for (std::size_t i = 0; i < y[0].size(); ++i)
+    if (std::fabs(y[0][i]) > std::fabs(y[0][argmax])) argmax = i;
+  CHECK(argmax == 21600);  // 0.75 * 600 ms
+}

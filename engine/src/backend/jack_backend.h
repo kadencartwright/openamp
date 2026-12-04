@@ -1,0 +1,67 @@
+// JACK client backend. On NixOS this runs against PipeWire's JACK implementation
+// (pw-jack) or a real jackd; the code is identical for both.
+#pragma once
+#include <atomic>
+#include <mutex>
+#include <vector>
+
+#include "backend/backend.h"
+
+typedef struct _jack_client jack_client_t;
+typedef struct _jack_port jack_port_t;
+
+namespace openamp {
+
+struct JackConfig {
+  std::string clientName = "openamp";
+  std::string serverName;                 // empty = default server
+  std::vector<std::string> connectInputs;  // per engine input: "port" or "p1|p2"
+  std::vector<std::string> connectOutputs; // per engine output: "port" or "p1|p2" (e.g. mirror to headphones)
+  std::vector<std::string> connectMidi;    // MIDI sources for midi_in
+  // A port spec starting with '~' is a regular expression (jack_get_ports),
+  // e.g. "~Scarlett 2i2.*capture_(FL|AUX0)", so configs survive USB serials and
+  // re-plugging. Autoconnect re-runs whenever ports appear.
+  bool midi = true;
+};
+
+class JackBackend final : public AudioBackend {
+ public:
+  JackBackend(Engine& engine, JackConfig opts);
+  ~JackBackend() override;
+  void open() override;
+  double sampleRate() const override { return sampleRate_; }
+  int bufferSize() const override { return bufferSize_.load(); }
+  void start() override;
+  void stop() override;
+  json status() const override;
+  void poll() override;
+  bool alive() const override { return !shutdown_.load(); }
+  BackendHooks hooks() override;
+  json listPorts() const;
+  json connect(const json& req);
+
+ private:
+  static int processCb(unsigned nframes, void* arg);
+  static int xrunCb(void* arg);
+  static int bufsizeCb(unsigned nframes, void* arg);
+  static void shutdownCb(void* arg);
+  static void portRegCb(unsigned port, int registered, void* arg);
+  void autoconnect();
+
+  Engine& engine_;
+  JackConfig opts_;
+  jack_client_t* client_ = nullptr;
+  std::vector<jack_port_t*> in_, out_;
+  jack_port_t* midiIn_ = nullptr;
+  std::vector<const float*> inPtr_;
+  std::vector<float*> outPtr_;
+  double sampleRate_ = 0;
+  std::atomic<int> bufferSize_{0};
+  std::atomic<bool> shutdown_{false};
+  std::atomic<std::uint64_t> xruns_{0};
+  std::atomic<bool> portsChanged_{false};
+  mutable std::mutex logMutex_;
+  json connectLog_ = json::array();
+};
+
+}  // namespace openamp

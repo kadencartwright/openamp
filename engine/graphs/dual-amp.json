@@ -1,0 +1,17 @@
+{
+  "meta": {"name": "Dual amp: two NAM+IR chains, line out 1 / line out 2", "description": "Uses ${OPENAMP_MODEL}, ${OPENAMP_MODEL_B}, ${OPENAMP_IR}. Each output gets an independent amp+cab."},
+  "nodes": [
+    {"id": "in", "type": "input"},
+    {"id": "gate", "type": "gate"},
+    {"id": "ampA", "type": "nam", "asset": {"path": "${OPENAMP_MODEL}"}},
+    {"id": "cabA", "type": "ir", "asset": {"path": "${OPENAMP_IR}"}},
+    {"id": "ampB", "type": "nam", "asset": {"path": "${OPENAMP_MODEL_B}"}},
+    {"id": "cabB", "type": "ir", "asset": {"path": "${OPENAMP_IR}"}},
+    {"id": "out", "type": "output"}
+  ],
+  "edges": [
+    {"from": "in:0", "to": "gate:0"},
+    {"from": "gate:0", "to": "ampA:0"}, {"from": "ampA:0", "to": "cabA:0"}, {"from": "cabA:0", "to": "out:0"},
+    {"from": "gate:0", "to": "ampB:0"}, {"from": "ampB:0", "to": "cabB:0"}, {"from": "cabB:0", "to": "out:1"}
+  ]
+}

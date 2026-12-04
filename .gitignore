@@ -1,0 +1,8 @@
+/build/
+/engine/build/
+/result
+/result-*
+node_modules/
+/web/dist/
+*.wav.tmp
+/.direnv/

@@ -1,0 +1,47 @@
+{
+  "nodes": {
+    "nam-core": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794381319,
+        "narHash": "sha256-jxCEufv8sXyzfzyoWBC5XqApT+QwIzWsKoDHuReWrkk=",
+        "ref": "refs/heads/main",
+        "rev": "d3189ed482ded880c128bf312941266c4fa5ceec",
+        "revCount": 184,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/sdatkinson/NeuralAmpModelerCore"
+      },
+      "original": {
+        "rev": "d3189ed482ded880c128bf312941266c4fa5ceec",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/sdatkinson/NeuralAmpModelerCore"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796208495,
+        "narHash": "sha256-G8xrdE/SekvMGFcFUBT6yRhWtfuewfq9tCb70HiSy3k=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ddb397fda8b255035d717e1d2b9170f57a8edfc7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nam-core": "nam-core",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "name": "Worship board (2 drives, chorus, stereo delay + reverb)",
+    "description": "Gate -> Drive 1 (transparent) -> Drive 2 (mid boost) -> amp (NAM: load a clean amp capture) -> stereo cab IR -> EQ -> stereo chorus -> dotted-eighth stereo delay (tap tempo) -> ambient stereo reverb (Cloud Seed algorithm). Uses ${OPENAMP_MODEL} / ${OPENAMP_IR} if set. Scenes: CLN, OD1, LD (both drives), PAD (swells).",
+    "scenes": [
+      {
+        "name": "CLN",
+        "params": {"delay": {"mix": 0.18, "feedback": 0.28}, "reverb": {"mix": 0.28, "decay_s": 4.5}},
+        "bypass": {"od1": true, "od2": true, "chorus": false, "delay": false, "reverb": false}
+      },
+      {
+        "name": "OD1",
+        "params": {"delay": {"mix": 0.22, "feedback": 0.32}, "reverb": {"mix": 0.25, "decay_s": 4.0}},
+        "bypass": {"od1": false, "od2": true, "chorus": true, "delay": false, "reverb": false}
+      },
+      {
+        "name": "LD",
+        "params": {"delay": {"mix": 0.3, "feedback": 0.42}, "reverb": {"mix": 0.3, "decay_s": 5.0, "diffusion": 0.75}},
+        "bypass": {"od1": false, "od2": false, "chorus": true, "delay": false, "reverb": false}
+      },
+      {
+        "name": "PAD",
+        "params": {"delay": {"mix": 0.4, "feedback": 0.65}, "reverb": {"mix": 0.55, "decay_s": 12.0, "size": 0.85, "diffusion": 1.0, "mod_depth": 0.5, "low_end": 0.35}},
+        "bypass": {"od1": true, "od2": true, "chorus": false, "delay": false, "reverb": false}
+      }
+    ]
+  },
+  "nodes": [
+    {"id": "in", "type": "input"},
+    {"id": "gate", "type": "gate", "params": {"threshold_db": -70}},
+    {"id": "od1", "type": "drive", "ui": {"label": "Drive 1"}, "params": {"voicing": 0, "drive": 0.35, "tone": 0.55, "level_db": 0}, "bypass": true},
+    {"id": "od2", "type": "drive", "ui": {"label": "Drive 2"}, "params": {"voicing": 1, "drive": 0.55, "tone": 0.5, "level_db": 0}, "bypass": true},
+    {"id": "amp", "type": "nam", "asset": {"path": "${OPENAMP_MODEL}"}},
+    {"id": "cab", "type": "ir", "config": {"stereo": true}, "asset": {"path": "${OPENAMP_IR}"}},
+    {"id": "eq", "type": "eq", "config": {"channels": 2}, "params": {"hpf_hz": 90, "lpf_hz": 9000}},
+    {"id": "chorus", "type": "chorus", "params": {"rate_hz": 0.5, "depth": 0.3, "delay_ms": 8, "mix": 0.35, "width": 1, "tone_hz": 8000}},
+    {"id": "delay", "type": "delay", "params": {"sync": 2, "bpm": 72, "mix": 0.18, "feedback": 0.28, "tone_hz": 4500, "spread_ms": 15, "ping_pong": 0}},
+    {"id": "reverb", "type": "ambient", "params": {"mix": 0.28, "decay_s": 4.5, "size": 0.6, "diffusion": 0.7, "predelay_ms": 30, "mod_depth": 0.35, "mod_rate_hz": 0.3, "low_end": 0.5, "damping_hz": 6500, "lowcut_hz": 150}},
+    {"id": "out", "type": "output"}
+  ],
+  "edges": [
+    {"from": "in:0", "to": "gate:0"},
+    {"from": "gate:0", "to": "od1:0"},
+    {"from": "od1:0", "to": "od2:0"},
+    {"from": "od2:0", "to": "amp:0"},
+    {"from": "amp:0", "to": "cab:0"},
+    {"from": "cab:0", "to": "eq:0"},
+    {"from": "cab:1", "to": "eq:1"},
+    {"from": "eq:0", "to": "chorus:0"},
+    {"from": "eq:1", "to": "chorus:1"},
+    {"from": "chorus:0", "to": "delay:0"},
+    {"from": "chorus:1", "to": "delay:1"},
+    {"from": "delay:0", "to": "reverb:0"},
+    {"from": "delay:1", "to": "reverb:1"},
+    {"from": "reverb:0", "to": "out:0"},
+    {"from": "reverb:1", "to": "out:1"}
+  ]
+}

@@ -1,0 +1,18 @@
+# End-to-end CLI smoke test: synthetic IR, renders with real NAM models (incl. A2
+# and dual-amp), and a short benchmark. Fails on any non-zero exit.
+file(MAKE_DIRECTORY ${WORK})
+function(run)
+  execute_process(COMMAND ${ARGN} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "command failed (${rc}): ${ARGN}\n${out}\n${err}")
+  endif()
+  message(STATUS "${out}${err}")
+endfunction()
+run(${RENDER} --synth-ir ${WORK}/ir.wav --ir-ms 200)
+set(ENV{OPENAMP_IR} ${WORK}/ir.wav)
+set(ENV{OPENAMP_MODEL} ${MODELS}/wavenet_a1_standard.nam)
+set(ENV{OPENAMP_MODEL_B} ${MODELS}/A2.nam)
+run(${RENDER} --graph ${GRAPHS}/nam-ir-stereo.json --synth guitar:3 --output ${WORK}/stereo.wav --json)
+run(${RENDER} --graph ${GRAPHS}/dual-amp.json --synth guitar:3 --output ${WORK}/dual.wav)
+run(${RENDER} --graph ${GRAPHS}/default.json --input ${WORK}/stereo.wav --output ${WORK}/default.wav --host-block 256)
+run(${BENCH} --graph ${GRAPHS}/nam-ir-stereo.json --blocks 32,64,128 --seconds 2)

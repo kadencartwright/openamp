@@ -1,0 +1,223 @@
+#include "backend/jack_backend.h"
+
+#include <jack/jack.h>
+#include <jack/midiport.h>
+
+#include <cstring>
+#include <sstream>
+
+namespace openamp {
+
+namespace {
+std::vector<std::string> splitBar(const std::string& s) {
+  if (!s.empty() && s[0] == '~') return {s};  // a regex keeps its own '|'
+  std::vector<std::string> out;
+  std::stringstream ss(s);
+  std::string item;
+  while (std::getline(ss, item, '|'))
+    if (!item.empty()) out.push_back(item);
+  return out;
+}
+}  // namespace
+
+JackBackend::JackBackend(Engine& engine, JackConfig opts) : engine_(engine), opts_(std::move(opts)) {}
+
+JackBackend::~JackBackend() { stop(); }
+
+void JackBackend::open() {
+  jack_status_t st;
+  const int flags = JackNoStartServer | (opts_.serverName.empty() ? 0 : JackServerName);
+  client_ = opts_.serverName.empty() ? jack_client_open(opts_.clientName.c_str(), JackOptions(flags), &st)
+                                     : jack_client_open(opts_.clientName.c_str(), JackOptions(flags), &st,
+                                                        opts_.serverName.c_str());
+  if (!client_)
+    throw std::runtime_error("jack_client_open failed (status 0x" + std::to_string(int(st)) +
+                             "). Is PipeWire (pw-jack) or jackd running?");
+  sampleRate_ = jack_get_sample_rate(client_);
+  bufferSize_ = int(jack_get_buffer_size(client_));
+  for (int c = 0; c < engine_.numInputs(); ++c) {
+    const std::string name = "in_" + std::to_string(c + 1);
+    in_.push_back(jack_port_register(client_, name.c_str(), JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0));
+  }
+  for (int c = 0; c < engine_.numOutputs(); ++c) {
+    const std::string name = "out_" + std::to_string(c + 1);
+    out_.push_back(jack_port_register(client_, name.c_str(), JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0));
+  }
+  for (auto* p : in_)
+    if (!p) throw std::runtime_error("jack_port_register failed");
+  for (auto* p : out_)
+    if (!p) throw std::runtime_error("jack_port_register failed");
+  if (opts_.midi) midiIn_ = jack_port_register(client_, "midi_in", JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0);
+  inPtr_.resize(in_.size());
+  outPtr_.resize(out_.size());
+  jack_set_process_callback(client_, &JackBackend::processCb, this);
+  jack_set_xrun_callback(client_, &JackBackend::xrunCb, this);
+  jack_set_buffer_size_callback(client_, &JackBackend::bufsizeCb, this);
+  jack_on_shutdown(client_, &JackBackend::shutdownCb, this);
+  jack_set_port_registration_callback(client_, &JackBackend::portRegCb, this);
+}
+
+int JackBackend::processCb(unsigned nframes, void* arg) {
+  auto* self = static_cast<JackBackend*>(arg);
+  for (std::size_t c = 0; c < self->in_.size(); ++c)
+    self->inPtr_[c] = static_cast<const float*>(jack_port_get_buffer(self->in_[c], nframes));
+  for (std::size_t c = 0; c < self->out_.size(); ++c)
+    self->outPtr_[c] = static_cast<float*>(jack_port_get_buffer(self->out_[c], nframes));
+  if (self->midiIn_) {
+    void* mb = jack_port_get_buffer(self->midiIn_, nframes);
+    const std::uint32_t count = jack_midi_get_event_count(mb);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      jack_midi_event_t ev;
+      if (jack_midi_event_get(&ev, mb, i) != 0 || ev.size == 0 || ev.size > 3) continue;
+      MidiEvent m{};
+      m.frame = ev.time;
+      m.size = std::uint8_t(ev.size);
+      std::memcpy(m.data, ev.buffer, ev.size);
+      self->engine_.midiIn().push(m);
+    }
+  }
+  self->engine_.process(self->inPtr_.data(), self->outPtr_.data(), int(nframes));
+  return 0;
+}
+
+int JackBackend::xrunCb(void* arg) {
+  auto* self = static_cast<JackBackend*>(arg);
+  self->xruns_.fetch_add(1);
+  self->engine_.noteXrun();
+  return 0;
+}
+
+int JackBackend::bufsizeCb(unsigned nframes, void* arg) {
+  // The engine notices a block-size mismatch itself and requests a rebuild;
+  // multiples of the internal block are served by sub-blocking.
+  static_cast<JackBackend*>(arg)->bufferSize_ = int(nframes);
+  return 0;
+}
+
+void JackBackend::shutdownCb(void* arg) { static_cast<JackBackend*>(arg)->shutdown_ = true; }
+
+void JackBackend::portRegCb(unsigned, int registered, void* arg) {
+  // Notification thread: no JACK calls allowed here, just flag it.
+  if (registered) static_cast<JackBackend*>(arg)->portsChanged_ = true;
+}
+
+void JackBackend::poll() {
+  if (client_ && portsChanged_.exchange(false)) autoconnect();
+}
+
+void JackBackend::start() {
+  if (jack_activate(client_) != 0) throw std::runtime_error("jack_activate failed");
+  autoconnect();
+}
+
+void JackBackend::autoconnect() {
+  json log = json::array();
+  // '~regex' -> first matching port with the wanted direction; else literal.
+  auto resolve = [&](const std::string& spec, unsigned long flags, const char* type) -> std::string {
+    if (spec.empty() || spec[0] != '~') return spec;
+    const char** ports = jack_get_ports(client_, spec.c_str() + 1, type, flags);
+    if (!ports) return {};
+    std::string first = ports[0] ? ports[0] : "";
+    jack_free(ports);
+    return first;
+  };
+  auto link = [&](const std::string& spec, const std::string& src, const std::string& dst) {
+    if (src.empty() || dst.empty()) {
+      log.push_back(json{{"spec", spec}, {"ok", false}, {"error", "no port matches"}});
+      return;
+    }
+    const int rc = jack_connect(client_, src.c_str(), dst.c_str());
+    log.push_back(json{{"spec", spec}, {"from", src}, {"to", dst}, {"ok", rc == 0 || rc == EEXIST}});
+  };
+  for (std::size_t c = 0; c < opts_.connectInputs.size() && c < in_.size(); ++c)
+    for (const auto& p : splitBar(opts_.connectInputs[c]))
+      link(p, resolve(p, JackPortIsOutput, JACK_DEFAULT_AUDIO_TYPE), jack_port_name(in_[c]));
+  for (std::size_t c = 0; c < opts_.connectOutputs.size() && c < out_.size(); ++c)
+    for (const auto& p : splitBar(opts_.connectOutputs[c]))
+      link(p, jack_port_name(out_[c]), resolve(p, JackPortIsInput, JACK_DEFAULT_AUDIO_TYPE));
+  if (midiIn_)
+    for (const auto& spec : opts_.connectMidi)
+      for (const auto& p : splitBar(spec))
+        link(p, resolve(p, JackPortIsOutput, JACK_DEFAULT_MIDI_TYPE), jack_port_name(midiIn_));
+  std::lock_guard lk(logMutex_);
+  connectLog_ = std::move(log);
+}
+
+void JackBackend::stop() {
+  if (!client_) return;
+  jack_deactivate(client_);
+  jack_client_close(client_);
+  client_ = nullptr;
+}
+
+json JackBackend::status() const {
+  json s{{"backend", "jack"},
+         {"client", client_ ? jack_get_client_name(client_) : ""},
+         {"sample_rate", sampleRate_},
+         {"buffer_size", bufferSize_.load()},
+         {"xruns", xruns_.load()},
+         {"server_shutdown", shutdown_.load()},
+         {"autoconnect", [this] {
+            std::lock_guard lk(logMutex_);
+            return connectLog_;
+          }()}};
+  if (client_) {
+    s["cpu_load_pct"] = jack_cpu_load(client_);
+    // Latency the graph reports between our ports and the hardware (frames).
+    jack_latency_range_t cap{}, play{};
+    if (!in_.empty()) jack_port_get_latency_range(in_[0], JackCaptureLatency, &cap);
+    if (!out_.empty()) jack_port_get_latency_range(out_[0], JackPlaybackLatency, &play);
+    s["capture_latency_frames"] = {std::uint32_t(cap.min), std::uint32_t(cap.max)};
+    s["playback_latency_frames"] = {std::uint32_t(play.min), std::uint32_t(play.max)};
+    const double rt = double(cap.max + play.max) + 0.0;
+    s["reported_roundtrip_ms"] = sampleRate_ > 0 ? 1000.0 * rt / sampleRate_ : 0.0;
+    s["note"] = "reported latency excludes converter/USB delays; measure real round trip with jack_iodelay loopback";
+  }
+  return s;
+}
+
+json JackBackend::listPorts() const {
+  json out = json::array();
+  if (!client_) return out;
+  const char** ports = jack_get_ports(client_, nullptr, nullptr, 0);
+  if (!ports) return out;
+  for (int i = 0; ports[i]; ++i) {
+    jack_port_t* p = jack_port_by_name(client_, ports[i]);
+    if (!p) continue;
+    const int f = jack_port_flags(p);
+    json aliases = json::array();
+    char a1[jack_port_name_size()], a2[jack_port_name_size()];
+    char* al[2] = {a1, a2};
+    const int na = jack_port_get_aliases(p, al);
+    for (int k = 0; k < na; ++k) aliases.push_back(al[k]);
+    json conns = json::array();
+    if (const char** cs = jack_port_get_all_connections(client_, p)) {
+      for (int k = 0; cs[k]; ++k) conns.push_back(cs[k]);
+      jack_free(cs);
+    }
+    out.push_back(json{{"name", ports[i]},
+                       {"type", jack_port_type(p)},
+                       {"direction", (f & JackPortIsInput) ? "input" : "output"},
+                       {"physical", bool(f & JackPortIsPhysical)},
+                       {"aliases", aliases},
+                       {"connections", conns}});
+  }
+  jack_free(ports);
+  return out;
+}
+
+json JackBackend::connect(const json& req) {
+  if (!client_) throw std::runtime_error("not connected to JACK");
+  const std::string from = req.value("from", ""), to = req.value("to", "");
+  const int rc = req.value("disconnect", false) ? jack_disconnect(client_, from.c_str(), to.c_str())
+                                                : jack_connect(client_, from.c_str(), to.c_str());
+  if (rc != 0 && rc != EEXIST) throw std::runtime_error("jack (dis)connect failed: " + from + " -> " + to);
+  return json{{"from", from}, {"to", to}, {"connected", !req.value("disconnect", false)}};
+}
+
+BackendHooks JackBackend::hooks() {
+  return BackendHooks{[this] { return status(); }, [this] { return listPorts(); },
+                      [this](const json& r) { return connect(r); }};
+}
+
+}  // namespace openamp

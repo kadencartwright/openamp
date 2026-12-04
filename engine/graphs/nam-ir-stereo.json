@@ -1,0 +1,18 @@
+{
+  "meta": {"name": "Bench: NAM + IR + stereo FX", "description": "Uses ${OPENAMP_MODEL} and ${OPENAMP_IR}."},
+  "nodes": [
+    {"id": "in", "type": "input"},
+    {"id": "gate", "type": "gate"},
+    {"id": "amp", "type": "nam", "asset": {"path": "${OPENAMP_MODEL}"}},
+    {"id": "cab", "type": "ir", "config": {"stereo": true}, "asset": {"path": "${OPENAMP_IR}"}},
+    {"id": "delay", "type": "delay", "params": {"mix": 0.25}},
+    {"id": "reverb", "type": "reverb", "params": {"mix": 0.2}},
+    {"id": "out", "type": "output"}
+  ],
+  "edges": [
+    {"from": "in:0", "to": "gate:0"}, {"from": "gate:0", "to": "amp:0"}, {"from": "amp:0", "to": "cab:0"},
+    {"from": "cab:0", "to": "delay:0"}, {"from": "cab:1", "to": "delay:1"},
+    {"from": "delay:0", "to": "reverb:0"}, {"from": "delay:1", "to": "reverb:1"},
+    {"from": "reverb:0", "to": "out:0"}, {"from": "reverb:1", "to": "out:1"}
+  ]
+}

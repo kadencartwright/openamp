@@ -1,0 +1,248 @@
+// Pure edits on engine graphs, used by the control service for chain editing
+// ("insert after", "remove", "move") and by the UI to lay the graph out.
+import type { Graph, GraphEdge, GraphNode, GraphState, Scene } from "./protocol.ts"
+import { portRef, splitPort } from "./protocol.ts"
+
+export class GraphOpError extends Error {}
+
+const nodeOf = (ref: string) => splitPort(ref)[0]
+const portOf = (ref: string) => splitPort(ref)[1]
+
+const dedupe = (edges: ReadonlyArray<GraphEdge>): Array<GraphEdge> => {
+  const seen = new Set<string>()
+  return edges.filter((e) => {
+    const k = `${e.from}>${e.to}`
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
+export const uniqueId = (graph: Graph, base: string): string => {
+  const clean = base.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 48) || "node"
+  const ids = new Set(graph.nodes.map((n) => n.id))
+  if (!ids.has(clean)) return clean
+  for (let i = 2;; ++i) if (!ids.has(`${clean}${i}`)) return `${clean}${i}`
+}
+
+// The distinct output ports of `id` that feed anything, ascending.
+export const usedOutputs = (graph: Graph, id: string): Array<number> =>
+  [...new Set(graph.edges.filter((e) => nodeOf(e.from) === id).map((e) => portOf(e.from)))].sort((a, b) => a - b)
+
+// Inserts `node` (with nIn inputs and nOut outputs) between `after` and
+// everything `after` fed. Channel i of the new node reads `after`'s i-th used
+// output (the last one repeats, so mono feeds both sides of a stereo effect);
+// downstream connections keep their destination and take the new node's
+// matching output.
+export const insertAfter = (
+  graph: Graph,
+  after: string,
+  node: GraphNode,
+  nIn: number,
+  nOut: number,
+  afterOutputs: number
+): Graph => {
+  const anchor = graph.nodes.find((n) => n.id === after)
+  if (!anchor) throw new GraphOpError(`no node '${after}'`)
+  if (anchor.type === "output") throw new GraphOpError("cannot insert after the output")
+  if (graph.nodes.some((n) => n.id === node.id)) throw new GraphOpError(`node '${node.id}' already exists`)
+  if (nIn < 1 || nOut < 1) throw new GraphOpError("only nodes with audio inputs and outputs can be inserted")
+  let used = usedOutputs(graph, after)
+  if (used.length === 0) used = Array.from({ length: Math.max(1, afterOutputs) }, (_, i) => i)
+  const rewired: Array<GraphEdge> = []
+  const kept: Array<GraphEdge> = []
+  // When the new block has more outputs than the anchor uses (mono source
+  // fanned out to L and R, stereo effect inserted), the k-th destination of an
+  // anchor output takes the next new output, so the effect stays stereo.
+  const spread = used.length < nOut
+  const ordinal = new Map<number, number>()
+  for (const e of graph.edges) {
+    if (nodeOf(e.from) !== after) {
+      kept.push(e)
+      continue
+    }
+    const idx = used.indexOf(portOf(e.from))
+    const k = ordinal.get(idx) ?? 0
+    ordinal.set(idx, k + 1)
+    rewired.push({ ...e, from: portRef(node.id, Math.min(spread ? idx + k : idx, nOut - 1)) })
+  }
+  const feeds: Array<GraphEdge> = Array.from({ length: nIn }, (_, i) => ({
+    from: portRef(after, used[Math.min(i, used.length - 1)]!),
+    to: portRef(node.id, i)
+  }))
+  const at = graph.nodes.indexOf(anchor)
+  const nodes = [...graph.nodes.slice(0, at + 1), node, ...graph.nodes.slice(at + 1)]
+  return { ...graph, nodes, edges: dedupe([...kept, ...feeds, ...rewired]) }
+}
+
+// Removes a node and bridges its inputs straight to its outputs so the signal
+// keeps flowing (input i bridges to output i, extra outputs take the last).
+export const removeNode = (graph: Graph, id: string): Graph => {
+  const node = graph.nodes.find((n) => n.id === id)
+  if (!node) throw new GraphOpError(`no node '${id}'`)
+  if (node.type === "input" || node.type === "output") throw new GraphOpError(`the ${node.type} node cannot be removed`)
+  const incoming = graph.edges.filter((e) => nodeOf(e.to) === id)
+  const outgoing = graph.edges.filter((e) => nodeOf(e.from) === id)
+  const inPorts = [...new Set(incoming.map((e) => portOf(e.to)))].sort((a, b) => a - b)
+  const outPorts = [...new Set(outgoing.map((e) => portOf(e.from)))].sort((a, b) => a - b)
+  const bridged: Array<GraphEdge> = []
+  for (const out of outgoing) {
+    if (inPorts.length === 0) break
+    const port = inPorts[Math.min(outPorts.indexOf(portOf(out.from)), inPorts.length - 1)]
+    for (const src of incoming.filter((e) => portOf(e.to) === port)) {
+      const gain = (src.gain_db ?? 0) + (out.gain_db ?? 0)
+      bridged.push(gain === 0 ? { from: src.from, to: out.to } : { from: src.from, to: out.to, gain_db: gain })
+    }
+  }
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((n) => n.id !== id),
+    edges: dedupe([...graph.edges.filter((e) => nodeOf(e.from) !== id && nodeOf(e.to) !== id), ...bridged])
+  }
+}
+
+export const moveAfter = (
+  graph: Graph,
+  id: string,
+  after: string,
+  nIn: number,
+  nOut: number,
+  afterOutputs: number
+): Graph => {
+  if (id === after) return graph
+  const node = graph.nodes.find((n) => n.id === id)
+  if (!node) throw new GraphOpError(`no node '${id}'`)
+  return insertAfter(removeNode(graph, id), after, node, nIn, nOut, afterOutputs)
+}
+
+// Topological order (Kahn, ties in spec order). Throws on a cycle.
+export interface GraphShape {
+  readonly nodes: ReadonlyArray<{ readonly id: string }>
+  readonly edges: ReadonlyArray<GraphEdge>
+}
+
+export const topoOrder = (graph: GraphShape): Array<string> => {
+  const ids = graph.nodes.map((n) => n.id)
+  const indeg = new Map(ids.map((id) => [id, 0]))
+  const succ = new Map<string, Set<string>>(ids.map((id) => [id, new Set()]))
+  for (const e of graph.edges) {
+    const a = nodeOf(e.from), b = nodeOf(e.to)
+    if (!succ.has(a) || !indeg.has(b) || succ.get(a)!.has(b)) continue
+    succ.get(a)!.add(b)
+    indeg.set(b, indeg.get(b)! + 1)
+  }
+  const order: Array<string> = []
+  const ready = ids.filter((id) => indeg.get(id) === 0)
+  while (ready.length > 0) {
+    const id = ready.shift()!
+    order.push(id)
+    for (const s of succ.get(id)!) {
+      indeg.set(s, indeg.get(s)! - 1)
+      if (indeg.get(s) === 0) ready.push(s)
+    }
+    ready.sort((a, b) => ids.indexOf(a) - ids.indexOf(b))
+  }
+  if (order.length !== ids.length) throw new GraphOpError("graph has a cycle")
+  return order
+}
+
+// Columns for the chain view: each node sits at its longest distance from a
+// source, so a linear chain is one row and parallel amps stack in a column.
+export const layoutColumns = (graph: GraphShape): Array<Array<string>> => {
+  const order = topoOrder(graph)
+  const depth = new Map<string, number>(order.map((id) => [id, 0]))
+  for (const id of order)
+    for (const e of graph.edges)
+      if (nodeOf(e.from) === id) {
+        const to = nodeOf(e.to)
+        if (depth.has(to)) depth.set(to, Math.max(depth.get(to)!, depth.get(id)! + 1))
+      }
+  const columns: Array<Array<string>> = []
+  for (const id of order) (columns[depth.get(id)!] ??= []).push(id)
+  return columns.filter((c) => c !== undefined)
+}
+
+// The engine spec equivalent of a described graph (live values included), so
+// the control service can restore or save the rig without asking the engine.
+export const specFromState = (state: GraphState): Graph => ({
+  ...(state.meta && typeof state.meta === "object" ? { meta: state.meta as Record<string, unknown> } : {}),
+  nodes: state.nodes.map((n): GraphNode => ({
+    id: n.id,
+    type: n.type,
+    ...(n.config && typeof n.config === "object" ? { config: n.config as Record<string, unknown> } : {}),
+    asset: n.asset ?? null,
+    params: Object.fromEntries(n.params.map((p) => [p.id, p.value ?? p.default])),
+    bypass: n.bypass,
+    ...(n.ui && typeof n.ui === "object" ? { ui: n.ui as Record<string, unknown> } : {})
+  })),
+  edges: state.edges
+})
+
+// ---------------------------------------------------------------- scenes
+
+// Song-wide settings that scenes never store or recall: the tapped tempo must
+// survive switching between scenes (the note value, `sync`, stays per scene).
+export const isGlobalParam = (nodeType: string, paramId: string) => nodeType === "delay" && paramId === "bpm"
+
+export const captureScene = (state: GraphState, name: string): Scene => {
+  const params: Record<string, Record<string, number>> = {}
+  const bypass: Record<string, boolean> = {}
+  for (const n of state.nodes) {
+    const ps = n.params.filter((p) => !isGlobalParam(n.type, p.id))
+    if (ps.length > 0) params[n.id] = Object.fromEntries(ps.map((p) => [p.id, p.value ?? p.default]))
+    if (n.bypassable) bypass[n.id] = n.bypass
+  }
+  return { name, params, bypass }
+}
+
+// The engine batch that moves the live rig to a scene. Nodes or params the
+// scene mentions that no longer exist are skipped, not errors.
+export const sceneBatch = (state: GraphState, scene: Scene) => {
+  const params: Array<{ node: string; param: string; value: number }> = []
+  const bypass: Array<{ node: string; bypass: boolean }> = []
+  for (const n of state.nodes) {
+    const ps = scene.params[n.id]
+    if (ps)
+      for (const p of n.params)
+        if (p.id in ps && ps[p.id] !== p.value && !isGlobalParam(n.type, p.id))
+          params.push({ node: n.id, param: p.id, value: ps[p.id]! })
+    const b = scene.bypass[n.id]
+    if (b !== undefined && n.bypassable && b !== n.bypass) bypass.push({ node: n.id, bypass: b })
+  }
+  return { params, bypass }
+}
+
+// Bakes a scene's values into a graph (what gets stored as the preset base).
+export const withScene = (graph: Graph, scene: Scene): Graph => ({
+  ...graph,
+  nodes: graph.nodes.map((n) => {
+    const ps = scene.params[n.id]
+    const b = scene.bypass[n.id]
+    let out: GraphNode = n
+    if (ps) out = { ...out, params: { ...n.params, ...ps } }
+    if (b !== undefined) out = { ...out, bypass: b }
+    return out
+  })
+})
+
+export const defaultScenes = (state: GraphState | null): Array<Scene> =>
+  ["A", "B", "C", "D"].map((name) => state ? captureScene(state, name) : { name, params: {}, bypass: {} })
+
+// ---------------------------------------------------------------- tap tempo
+
+// Taps at most `maxGapMs` apart form one tempo; the average interval of the
+// last `keep` taps sets it. Returns the new tap list and the interval (ms) once
+// there are two taps, else null.
+export const tapTempo = (
+  prev: ReadonlyArray<number>,
+  now: number,
+  maxGapMs = 2000,
+  keep = 5
+): { taps: Array<number>; intervalMs: number | null; bpm: number | null } => {
+  const last = prev[prev.length - 1]
+  const taps = last !== undefined && now > last && now - last <= maxGapMs ? [...prev, now].slice(-keep) : [now]
+  if (taps.length < 2) return { taps, intervalMs: null, bpm: null }
+  const intervalMs = (taps[taps.length - 1]! - taps[0]!) / (taps.length - 1)
+  const bpm = Math.min(240, Math.max(40, Math.round((60000 / intervalMs) * 10) / 10))
+  return { taps, intervalMs, bpm }
+}
