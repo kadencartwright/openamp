@@ -242,6 +242,7 @@ json Engine::telemetryJson(bool includeMeters) {
       json peaks = json::array();
       for (int c = 0; c < node->numOutputs(); ++c) peaks.push_back(node->outMeters[c].takePeak());
       json entry{{"peaks", peaks}};
+      if (const float gr = node->takeGainReductionDb(); gr >= 0.f) entry["gr_db"] = gr;
       if (const auto nf = node->nonFinite.load(std::memory_order_relaxed)) {
         entry["non_finite"] = nf;
         nonFinite += nf;

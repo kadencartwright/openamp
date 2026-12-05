@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 
 #include "dsp/biquad.h"
 #include "node.h"
@@ -71,6 +72,34 @@ class DriveNode final : public Node {
   Smoothed gain_, makeup_, level_, dry_;
   double uPrev_ = 0.0;
   double bias_ = 0.0, tbias_ = 0.0;
+};
+
+// FET studio compressor, after the 1176 (the circuit the Cali76 pedal is built
+// on). Mono, meant for the front of the chain:
+//   - a fixed threshold, so Input sets how hard it compresses (and Output sets
+//     the level);
+//   - very fast attack (20 us up), release that lengthens after sustained
+//     compression (a fast and a slow envelope, the larger wins);
+//   - 4/8/12/20:1 and "all" (all-buttons mode: a ratio past limiting, so loud
+//     notes come out slightly quieter, with more FET colour);
+//   - FET colour: a little even-harmonic distortion that grows with gain
+//     reduction, as the real FET does;
+//   - Mix blends the dry signal back in (parallel compression).
+// No lookahead, so no latency. Gain reduction is metered for the UI.
+class CompNode final : public Node {
+ public:
+  explicit CompNode(std::string id);
+  void prepare(double sr, int maxBlock) override;
+  void process(const float* const* in, float* const* out, int n) noexcept override;
+  float takeGainReductionDb() noexcept override { return grMeter_.exchange(0.f, std::memory_order_relaxed); }
+
+  static constexpr float kThresholdDb = -18.f;  // about a picked note's body on a DI
+
+ private:
+  Smoothed inGain_, outGain_, mix_;
+  float grFast_ = 0.f, grSlow_ = 0.f;
+  DcBlocker dc_;
+  std::atomic<float> grMeter_{0.f};
 };
 
 // Stereo chorus: one modulated delay line per channel, sine LFOs offset in

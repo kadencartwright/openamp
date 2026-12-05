@@ -27,6 +27,8 @@ struct TypeEntry {
 constexpr TypeEntry kTypes[] = {
     {"gate", "Noise gate", "dynamics", "Hysteresis gate with attack/hold/release"},
     {"gain", "Gain", "utility", "Clean gain stage (boost / trim)"},
+    {"comp", "FET compressor", "dynamics",
+     "1176-style studio compressor (as in the Cali76 pedal): Input drives it, fast attack, 4/8/12/20:1 or all-buttons, dry blend"},
     {"drive", "Drive", "drive", "Overdrive pedal: transparent, mid boost or crunch voicing"},
     {"nam", "NAM amp", "amp", "Neural Amp Modeler model (.nam: WaveNet, LSTM, ConvNet, Linear, A2 slimmable)"},
     {"ir", "Cabinet IR", "cab", "Impulse-response convolution (WAV)"},
@@ -64,6 +66,7 @@ std::shared_ptr<Node> createNode(const std::string& id, const std::string& type,
   else if (type == "nam") n = std::make_shared<NamNode>(id);
   else if (type == "ir") n = std::make_shared<IrNode>(id, c["stereo"].get<bool>());
   else if (type == "drive") n = std::make_shared<DriveNode>(id);
+  else if (type == "comp") n = std::make_shared<CompNode>(id);
   else if (type == "chorus") n = std::make_shared<ChorusNode>(id);
   else if (type == "delay") n = std::make_shared<DelayNode>(id);
   else if (type == "reverb") n = std::make_shared<ReverbNode>(id);

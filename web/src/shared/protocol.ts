@@ -122,7 +122,11 @@ export const Telemetry = Schema.Struct({
   inputs: Schema.optionalKey(Schema.Array(Meter)),
   outputs: Schema.optionalKey(Schema.Array(Meter)),
   output_overs: Schema.optionalKey(Schema.Array(Schema.Number)),
-  nodes: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({ peaks: Schema.Array(Schema.Number) }))),
+  // Per-node output peaks; compressors also report gain reduction (dB).
+  nodes: Schema.optionalKey(Schema.Record(
+    Schema.String,
+    Schema.Struct({ peaks: Schema.Array(Schema.Number), gr_db: Schema.optionalKey(Schema.Number) })
+  )),
   // Present while the tuner is on (the engine mutes the output meanwhile).
   tuner: Schema.optionalKey(Schema.NullOr(TunerReading))
 })

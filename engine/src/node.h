@@ -90,6 +90,9 @@ class Node {
   virtual json info() const;   // asset metadata for the UI
   virtual void collectGarbage() {}
   virtual bool bypassable() const noexcept { return true; }
+  // Gain reduction (dB, the most since the last call) for nodes that compress;
+  // negative for nodes that don't. Called from the control thread.
+  virtual float takeGainReductionDb() noexcept { return -1.f; }
 
   // ---- RT
   virtual void process(const float* const* in, float* const* out, int n) noexcept = 0;

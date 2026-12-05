@@ -120,7 +120,7 @@ TEST_CASE("Catalog lists built-in node types with parameters") {
   auto cat = nodeCatalog();
   std::set<std::string> types;
   for (auto& t : cat) types.insert(t["type"].get<std::string>());
-  for (const char* t : {"gate", "gain", "nam", "ir", "eq", "pan", "delay", "reverb", "ambient", "drive", "chorus"}) CHECK(types.count(t));
+  for (const char* t : {"gate", "gain", "comp", "nam", "ir", "eq", "pan", "delay", "reverb", "ambient", "drive", "chorus"}) CHECK(types.count(t));
   CHECK_THROWS(createNode("x", "nope", json::object()));
 }
 
@@ -259,4 +259,88 @@ TEST_CASE("Delay sync: dotted eighth at 100 BPM puts the echo at 450 ms") {
   for (std::size_t i = 0; i < y[0].size(); ++i)
     if (std::fabs(y[0][i]) > std::fabs(y[0][argmax])) argmax = i;
   CHECK(argmax == 21600);  // 0.75 * 600 ms
+}
+
+namespace {
+double dbOf(double v) { return 20.0 * std::log10(std::max(v, 1e-12)); }
+std::vector<float> runComp(std::vector<std::pair<const char*, float>> params, const std::vector<float>& x,
+                           CompNode* keep = nullptr) {
+  CompNode own("comp");
+  CompNode& c = keep ? *keep : own;
+  for (auto [id, v] : params) c.setParam(id, v);
+  c.prepare(48000, 64);
+  return runNode(c, {x})[0];
+}
+}  // namespace
+
+TEST_CASE("Comp: unity below the threshold; the ratio sets the curve above it") {
+  const float atThresh = std::pow(10.f, CompNode::kThresholdDb / 20.f);
+  // 20 dB below the threshold: untouched (within the knee's reach of nothing).
+  auto quiet = synthSine(48000, 1.0, 220, atThresh * 0.1f);
+  auto y = runComp({{"input_db", 0.f}}, quiet);
+  CHECK(std::fabs(dbOf(peak(y, 24000)) - dbOf(atThresh * 0.1)) < 0.2);
+  // Driven 20 dB over: 4:1 takes ~15 dB off, 20:1 ~19 dB.
+  auto x = synthSine(48000, 1.0, 220, atThresh);
+  const double in = dbOf(atThresh) + 20.0;
+  auto r4 = runComp({{"input_db", 20.f}, {"ratio", 0.f}}, x);
+  auto r20 = runComp({{"input_db", 20.f}, {"ratio", 3.f}}, x);
+  CHECK(dbOf(peak(r4, 24000)) - in == doctest::Approx(-15.0).epsilon(0.1));
+  CHECK(dbOf(peak(r20, 24000)) - in == doctest::Approx(-19.0).epsilon(0.1));
+  // All-buttons: past limiting, so pushing harder comes out (slightly) quieter.
+  auto all20 = runComp({{"input_db", 20.f}, {"ratio", 4.f}}, x);
+  auto all30 = runComp({{"input_db", 30.f}, {"ratio", 4.f}}, x);
+  CHECK(peak(all30, 24000) < peak(all20, 24000));
+  CHECK(allFinite(all30));
+}
+
+TEST_CASE("Comp: attack lets the pick through when slow, clamps it when fast") {
+  const float atThresh = std::pow(10.f, CompNode::kThresholdDb / 20.f);
+  std::vector<float> x(48000, 0.f);
+  for (std::size_t i = 4800; i < x.size(); ++i) x[i] = atThresh * float(std::sin(2.0 * M_PI * 440.0 * double(i) / 48000.0));
+  auto fast = runComp({{"input_db", 20.f}, {"attack_ms", 0.02f}}, x);
+  auto slow = runComp({{"input_db", 20.f}, {"attack_ms", 20.f}}, x);
+  const std::size_t from = 4800, to = 4800 + 96;  // first 2 ms of the note
+  CHECK(peak(slow, from, to) > 2.f * peak(fast, from, to));
+  // Settled, both compress hard (the slow one rides each cycle's peak a
+  // little less, as a slow attack does).
+  const double in = dbOf(atThresh) + 20.0;
+  CHECK(dbOf(peak(fast, 36000)) - in < -13.0);
+  CHECK(dbOf(peak(slow, 36000)) - in < -12.0);
+}
+
+TEST_CASE("Comp: release lengthens after sustained compression (program dependent)") {
+  const float atThresh = std::pow(10.f, CompNode::kThresholdDb / 20.f);
+  // A loud burst, then a quiet probe tone; measure how compressed the probe is
+  // 300 ms after the burst.
+  auto after = [&](double burstS) {
+    std::vector<float> x(std::size_t(48000 * (burstS + 1.0)), 0.f);
+    const std::size_t end = std::size_t(48000 * burstS);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const double ph = 2.0 * M_PI * 330.0 * double(i) / 48000.0;
+      x[i] = float(std::sin(ph)) * (i < end ? atThresh : atThresh * 0.05f);
+    }
+    auto y = runComp({{"input_db", 20.f}, {"release_ms", 100.f}}, x);
+    const std::size_t at = end + 14400;
+    return dbOf(rms(y, at, at + 2400)) - dbOf(rms(x, at, at + 2400));
+  };
+  const double afterShort = after(0.03), afterLong = after(1.0);
+  CHECK(afterLong < afterShort - 3.0);
+}
+
+TEST_CASE("Comp: Mix 0 is the dry signal; gain reduction is metered; no allocations") {
+  auto x = synthGuitarDI(48000, 1.0);
+  CompNode c("comp");
+  auto dry = runComp({{"mix", 0.f}, {"input_db", 30.f}}, x, &c);
+  float err = 0;
+  for (std::size_t i = 0; i < x.size(); ++i) err = std::max(err, std::fabs(dry[i] - x[i]));
+  CHECK(err < 1e-6f);
+  CHECK(c.takeGainReductionDb() > 10.f);  // still metered while blended out
+  CHECK(c.takeGainReductionDb() == 0.f);  // taken
+  CompNode d("comp");
+  d.prepare(48000, 64);
+  rtalloc::reset();
+  auto y = runNode(d, {x})[0];
+  CHECK(rtalloc::count() == 0);
+  CHECK(allFinite(y));
+  CHECK(rms(y) > 1e-3);
 }

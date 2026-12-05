@@ -2,7 +2,7 @@
 // one screen, and the block editor with touch knobs and a side panel.
 import { layoutColumns } from "../shared/graphOps.ts"
 import type { LibraryItem, MidiTarget, NodeState, ParamDesc, RigState, Telemetry } from "../shared/protocol.ts"
-import { assetLabel, assetPath, dbText, delayTimeText, describeInfo, formatValue, meterPct, nodeTitle, sceneLetter, SLIDER_STEPS, toSlider } from "./format.ts"
+import { assetLabel, assetPath, dbText, delayTimeText, describeInfo, formatValue, grText, meterPct, nodeTitle, sceneLetter, SLIDER_STEPS, toSlider } from "./format.ts"
 import type { AppModel, H } from "./model.ts"
 import { ab, M } from "./model.ts"
 import {
@@ -129,6 +129,16 @@ export const TopBar = (h: H, rig: RigState | null, t: Telemetry | null, connecte
 
 const peakOf = (t: Telemetry | null, id: string) => Math.max(0, ...(t?.nodes?.[id]?.peaks ?? []))
 
+// Gain-reduction meter for a compressor tile: a bar growing from the right,
+// full at 20 dB, with the number.
+const GrMeter = (h: H, n: NodeState, t: Telemetry | null) => {
+  const gr = n.bypass ? 0 : t?.nodes?.[n.id]?.gr_db ?? 0
+  return h.span.class("ped-gr").attr("title", "Gain reduction").children(
+    h.span.class("gr-bar").children(h.b.attr("style", `width:${Math.min(100, (gr / 20) * 100).toFixed(1)}%`)),
+    h.span.class("gr-db").children(grText(gr))
+  )
+}
+
 const VMeter = (h: H, peak: number, clip: boolean, key: string) =>
   h.i.key(key).class(`vm${clip ? " clip" : ""}`).children(
     h.b.attr("style", `height:${meterPct(peak).toFixed(1)}%`)
@@ -236,6 +246,7 @@ const PedalTile = (h: H, n: NodeState, rig: RigState, t: Telemetry | null, selec
       h.span.class("ped-kv").children(
         tileValues(n).map(([k, v]) => h.span.key(k).class("kv").children(h.span.children(k), h.b.children(v)))
       ),
+      n.type === "comp" && GrMeter(h, n, t),
       meter
     ),
     n.bypassable && Footswitch(h, n)

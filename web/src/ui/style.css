@@ -156,6 +156,11 @@ a { color: #8cc8ff; }
 .ped-kv .kv { display: flex; justify-content: space-between; gap: 4px; }
 .ped-kv b { color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ped-meter { display: block; height: 4px; border-radius: 3px; background: #0b0d11; overflow: hidden; margin-top: auto; margin-bottom: 6px; }
+.ped-gr { display: flex; align-items: center; gap: 6px; margin-top: auto; margin-bottom: 4px; font-size: 10px; color: rgba(255,255,255,.72); }
+.ped-gr + .ped-meter { margin-top: 0; }
+.gr-bar { flex: 1; height: 4px; border-radius: 3px; background: #0b0d11; overflow: hidden; display: flex; justify-content: flex-end; }
+.gr-bar b { display: block; height: 100%; background: #ffb347; transition: width 60ms linear; }
+.gr-db { font-weight: 700; color: #ffd27a; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
 .ped-meter b { display: block; height: 100%; background: linear-gradient(90deg, #36c26b, #c8d84a 75%, #ff8a3d); transition: width 60ms linear; }
 .fs {
   flex: none; align-self: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; margin: 2px 0 10px; padding: 0;

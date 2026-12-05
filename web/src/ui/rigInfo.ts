@@ -17,6 +17,7 @@ const TYPE_COLORS: Record<string, string> = {
   nam: "#e0823b",
   ir: "#6b7fd6",
   drive: "#e0b43b",
+  comp: "#d9677f",
   chorus: "#5aa9e6",
   delay: "#3fa7a0",
   reverb: "#3fa7a0",
@@ -31,6 +32,7 @@ const SHORT: Record<string, string> = {
   gate: "Gate",
   gain: "Gain",
   drive: "Drive",
+  comp: "Comp",
   nam: "Amp",
   ir: "Cab IR",
   eq: "EQ",
@@ -60,6 +62,7 @@ const TILE_PARAMS: Record<string, ReadonlyArray<[string, string]>> = {
   gate: [["threshold_db", "Thresh"], ["release_ms", "Release"]],
   gain: [["gain_db", "Gain"]],
   drive: [["drive", "Drive"], ["tone", "Tone"]],
+  comp: [["input_db", "Input"], ["attack_ms", "Attack"]],
   nam: [["input_db", "Input"], ["output_db", "Output"]],
   ir: [["mix", "Mix"], ["level_db", "Level"]],
   eq: [["hpf_hz", "Low cut"], ["lpf_hz", "High cut"]],
@@ -99,6 +102,11 @@ export const tileSubtitle = (n: NodeState, rig: RigState): string => {
   if (n.type === "drive") {
     const v = param(n, "voicing")
     return v ? formatValue(v, paramValue(v)) : n.id
+  }
+  if (n.type === "comp") {
+    const r = param(n, "ratio")
+    const v = r ? formatValue(r, paramValue(r)) : null
+    return v === "all" ? "all buttons" : v ?? n.id
   }
   if (n.type === "delay") {
     const s = param(n, "sync")
@@ -192,7 +200,7 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
 }
 
 // Blocks that get a big footswitch on the stage screen.
-const STAGE_TYPES = new Set(["drive", "chorus", "delay", "reverb", "ambient", "lv2", "nam"])
+const STAGE_TYPES = new Set(["comp", "drive", "chorus", "delay", "reverb", "ambient", "lv2", "nam"])
 export const stageSwitches = (g: GraphState): Array<NodeState> =>
   g.nodes.filter((n) => n.bypassable && STAGE_TYPES.has(n.type) && n.type !== "nam").slice(0, 6)
 

@@ -42,6 +42,8 @@ export const formatValue = (p: ParamDesc, v: number): string => {
 
 // Meter width 0..100 % over -60..0 dBFS.
 export const meterPct = (peak: number) => Math.max(0, Math.min(100, ((gainToDb(peak) + 60) / 60) * 100))
+// Gain reduction as shown on a compressor ("−4.5 dB"; no "−0").
+export const grText = (gr: number) => (gr < 0.05 ? "0 dB" : `−${gr.toFixed(gr < 10 ? 1 : 0)} dB`)
 export const dbText = (peak: number) => (peak <= 1e-6 ? "-inf" : gainToDb(peak).toFixed(1))
 
 export const assetPath = (n: NodeState): string | null => {

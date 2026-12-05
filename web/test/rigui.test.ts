@@ -20,8 +20,10 @@ import {
   sceneVarying,
   stageSwitches,
   stereoOut,
+  tileSubtitle,
   tileValues
 } from "../src/ui/rigInfo.ts"
+import { grText } from "../src/ui/format.ts"
 import { SendRpc } from "../src/ui/services.ts"
 import { tunerState } from "../src/ui/tuner.ts"
 
@@ -217,6 +219,41 @@ describe("rig helpers", () => {
     assert.isTrue(stereoOut(graph, "cab"))
     assert.deepStrictEqual(tileValues(delay), [["Echo", "450 ms"], ["Mix", "30%"]])
   })
+})
+
+describe("compressor", () => {
+  const comp = node("comp", "comp", [
+    p("input_db", 6, { unit: "dB", min: -20, max: 40 }),
+    p("attack_ms", 2, { unit: "ms", min: 0.02, max: 20, log: true }),
+    { ...p("ratio", 0, { kind: "choice", min: 0, max: 4 }), choices: ["4:1", "8:1", "12:1", "20:1", "all"] }
+  ])
+  const withComp = {
+    ...rig,
+    graph: {
+      ...graph,
+      nodes: [graph.nodes[0]!, comp, ...graph.nodes.slice(1)],
+      edges: [{ from: "in:0", to: "comp:0" }, { from: "comp:0", to: "od1:0" }, ...graph.edges.slice(1)]
+    },
+    catalog: [...rig.catalog, { type: "comp", label: "FET compressor", category: "dynamics", description: "", params: [] }]
+  }
+
+  it("shows the ratio, Input and Attack on its tile, and gets a stage footswitch", () => {
+    assert.deepStrictEqual(tileValues(comp), [["Input", "+6"], ["Attack", "2.0 ms"]])
+    assert.strictEqual(tileSubtitle(comp, withComp), "4:1")
+    assert.strictEqual(tileSubtitle({ ...comp, params: comp.params.map((x) => x.id === "ratio" ? { ...x, value: 4 } : x) }, withComp), "all buttons")
+    assert.deepStrictEqual(stageSwitches(withComp.graph).map((n) => n.id), ["comp", "od1", "dly", "verb"])
+    assert.strictEqual(grText(0.01), "0 dB")
+    assert.strictEqual(grText(4.46), "−4.5 dB")
+  })
+
+  it.effect("the board meters its gain reduction", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", withComp).loaded("telemetry", { ...telemetry, nodes: { comp: { peaks: [0.2], gr_db: 6.2 } } })
+        .loaded("connected", true)
+        .expect(Locator.text("−6.2 dB")).toExist()
+        .expect(Locator.text("4:1")).toExist()
+    }))
 })
 
 describe("knobs", () => {
