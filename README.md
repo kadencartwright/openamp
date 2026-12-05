@@ -208,6 +208,23 @@ State (presets, imported models/IRs, MIDI map, session) lives in
     the fast bank in. The +2 octave can dip 3–5 dB as it hands back (about
     10 dB on low E).
   - About 10 % of the audio budget at 128-frame blocks (Ryzen 9 8945HS).
+- **Tape echo block** (`tape`, in *+ Add after* under time): a Space Echo /
+  Echoplex-style tape delay. Mono tape, stereo dry; the echoes come out on both
+  sides.
+  - **Time** 40 ms to 2 s, or **Sync** to the tapped tempo (same note values
+    and TAP as the stereo delay). Changing it behaves like the motor: the
+    pitch glides while the tape speeds up or slows down.
+  - **Heads:** the long head alone, or short + long, middle + long or all
+    three (playback heads at 1/3, 2/3 and 1 of Time, as on a multi-head echo).
+  - **Repeats** goes to 110 %: past 100 % it runs away into a howl that the
+    tape's saturation holds at a steady level instead of letting it explode.
+  - **Wow & flutter:** slow and fast tape-speed wobble (up to about 8 and 5
+    cents); each repeat picks up more of it.
+  - **Tape age:** narrows the playback band (high end 9 kHz → 2.8 kHz, low
+    end 50 → 160 Hz), so every repeat is darker and thinner than the last.
+  - **Saturation:** how hard the record head is hit: rounder, more compressed
+    repeats, and a quieter runaway.
+  - Under 1 % of one CPU core.
 - **NAM amp block, phase invert:** **Phase invert** flips the block's output
   polarity (a red **Ø** on its tile shows it is on). Use it to line up two amp
   captures in a stereo rig when one model inverts and the other doesn't: if the
@@ -291,7 +308,7 @@ guitar ─► gate ─► Drive 1 ─► Drive 2 ─► amp (NAM) ─► cab IR 
    - **Pedal captures instead:** to use a NAM *pedal* capture (for example one from TONE3000), tap a Drive block, choose **+ Add after → NAM amp**, load the capture, then **Remove** the Drive block.
 4. **Chorus** is stereo, with independent L/R modulation; Width spreads a mono guitar into stereo. The OD1 and LD scenes switch it off; turn it on per scene as you like.
 5. **Delay** has Sync set to **dotted 1/8**, which the tempo follows.
-   - **Tap tempo:** use the **TAP** button in the top bar, the big TAP button in the delay editor, or a footswitch. Taps under 2 s apart are averaged over the last 5.
+   - **Tap tempo:** use the **TAP** button in the top bar, the big TAP button in the delay (or tape echo) editor, or a footswitch. Taps under 2 s apart are averaged over the last 5.
    - The tempo is song-wide: changing scenes never resets it.
    - Other note values are 1/4, 1/8, 1/4 triplet and 1/2. **free** uses the Time knob, and a tap then sets the time directly.
    - Spread (15 ms) and the stereo lines keep the repeats wide.
@@ -605,7 +622,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (88 test cases / 2,505 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (94 test cases / 2,543 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Remembered routing:** a never-routed port keeps its default; re-routing replaces the memory (also while the old device is unplugged); an unplugged device is kept, also beside a mirror; a deliberate disconnect is remembered, down to "nothing"; the file round-trips, and messy or broken files are cleaned up or ignored.
@@ -619,6 +636,7 @@ Coverage:
   - **Deterministic reference render** against `engine/tests/data/ref_fx.wav`.
   - **NAM at other engine rates:** on a 44.1 kHz engine a 48 kHz capture runs at 48 kHz behind the Lanczos resampler (27 samples of latency); its output matches the offline-resampled 48 kHz reference (correlation 0.992, against 0.932 running the model unresampled at 44.1 kHz), and every upstream example model runs allocation-free at 44.1 kHz. At the model's own rate there is no resampler.
   - **Poly octave:** on notes from low E to E6 each voice (−2, −1, +1, +2) puts the note where it belongs within 4 dB of its level with the played pitch 20 dB down; a G major triad comes out an octave down (and up) with each note within 5 dB; a bend with vibrato across several bands has no clicks in any voice; the fast note-start bank gets the −1 / +1 octaves to full level within 10 ms (at least 5 ms sooner than without it) with no dip deeper than 4 dB, and leaves a held chord exactly as the accurate bank has it; Dry alone is the input exactly; Attack swells the octaves in; no allocations.
+  - **Tape echo:** the echo lands at Time (and at the synced note value) within a few samples; all three heads play at 1/3, 2/3 and 1 of Time with nothing between; every repeat is darker than the last, an old tape much darker than a fresh one; wow & flutter move a 1 kHz echo's period by tenths of a sample (none with it off); at 110 % Repeats it keeps going after 4 s, stays under 1.2 and settles lower with more Saturation, while 60 % dies away; changing Time glides at 0.5x to 1.5x speed with no clicks; Mix 0 is the dry signal exactly; no allocations.
   - **FET compressor:** unity 20 dB under the threshold; 20 dB over takes ~15 dB off at 4:1 and ~19 dB at 20:1; all-buttons gets quieter when pushed harder; a 20 ms attack lets a note's first 2 ms through at over twice the level of the fastest; release lasts longer after 1 s of compression than after 30 ms; Mix 0 is the dry signal exactly; gain reduction is metered; no allocations.
   - **NAM phase invert:** output is exactly the negated normal output, and flipping it mid-note doesn't click.
   - **NAM level calibration:** with Interface level equal to the capture level it is bit-identical to no calibration; 6 dB hotter equals +6 dB of input gain; models without the field are untouched; a pedal capture's output is moved by output level − interface level and skips loudness normalisation.
@@ -628,8 +646,8 @@ Coverage:
   - **Regression tests for the review findings:** graph handoff only at period boundaries, and only for plans that fit; invalid rebuild sizes; rebuild with a vanished asset; rejected graphs leave live parameters alone; NaN/Inf containment; bounded NAM normalisation.
   - **Interfaces:** LV2 hosting (swh plugins). The control socket (commands, errors, 0600 permissions).
   - **Stress:** a free-running audio thread against a control thread. It sweeps every parameter to its min/max, flaps bypass and mute, hot-swaps models and IRs, applies random structural graphs and rebuilds. One run came to ≈ 750k blocks, 51 structural swaps, 226 asset swaps and 13.9k parameter writes, with 0 RT allocations, no NaN/Inf, and |out| ≤ 1.0.
-- **Web** (73 tests):
-  - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle.
+- **Web** (76 tests):
+  - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle; the tape echo's tile (echo time, heads or note value), its echo graph with several heads, tap tempo finding it and its tempo kept out of scenes, Repeats past 100 % shown as a percentage.
   - **Capture picker:** reading gear type, maker and calibration (clamped like the engine) from capture metadata; word search and filters; grouping by amp and maker; the IR suggestion for an amp-only capture; loading amp + IR as one `AssignAssets` step, switching a running Cabinet IR off for an amp + cab capture or "No IR", plain loads, favourites; the sheet's search, filters and the "no cab" explanation.
   - **Stage and tuner:** the stage screen's scenes, footswitches and TAP; number keys, A–D only for scenes that exist, T and preset stepping (with wrap-around); the tuner's note, needle and in-tune state (never "−0"), the strip under the top bar and the stage card.
   - **Everything before:** model info (capture level, calibration, what the capture includes), graph operations (including stereo spread on insert), tap tempo (averaging, restart after a pause, clamping), template scenes, tempo kept out of scenes, the TAP button and echo-time readout, config and request guard (loopback default, DNS rebinding, CSRF, origin, token, unknown peer treated as remote), template expansion, PKCE, the TONE3000 token being sent only to tone3000.com over https, the UI page always being sent fresh after an update (no stale blank page), and UI update/view stories (happy-dom).

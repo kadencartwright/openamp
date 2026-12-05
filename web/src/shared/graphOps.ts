@@ -182,7 +182,10 @@ export const specFromState = (state: GraphState): Graph => ({
 
 // Song-wide settings that scenes never store or recall: the tapped tempo must
 // survive switching between scenes (the note value, `sync`, stays per scene).
-export const isGlobalParam = (nodeType: string, paramId: string) => nodeType === "delay" && paramId === "bpm"
+export const isGlobalParam = (nodeType: string, paramId: string) => hasTempo(nodeType) && paramId === "bpm"
+
+// Blocks with Time / Sync / Tempo that tap tempo drives: the stereo delay and the tape echo.
+export const hasTempo = (nodeType: string) => nodeType === "delay" || nodeType === "tape"
 
 export const captureScene = (state: GraphState, name: string): Scene => {
   const params: Record<string, Record<string, number>> = {}

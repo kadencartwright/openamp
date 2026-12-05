@@ -1,6 +1,6 @@
 // The Rig tab as a pedalboard: the top bar, the chain drawn as pedal tiles on
 // one screen, and the block editor with touch knobs and a side panel.
-import { layoutColumns } from "../shared/graphOps.ts"
+import { hasTempo, layoutColumns } from "../shared/graphOps.ts"
 import type { LibraryItem, MidiTarget, NodeState, ParamDesc, RigState, Telemetry } from "../shared/protocol.ts"
 import { assetLabel, assetPath, dbText, delayTimeText, describeInfo, formatValue, grText, meterPct, nodeTitle, sceneLetter, SLIDER_STEPS, toSlider } from "./format.ts"
 import type { AppModel, H } from "./model.ts"
@@ -9,6 +9,7 @@ import {
   blockName,
   captureOf,
   echoMs,
+  echoTaps,
   GEAR_LABEL,
   knobArc,
   knobPointer,
@@ -60,7 +61,7 @@ const StatusPills = (h: H, t: Telemetry | null, connected: boolean, rig: RigStat
 }
 
 export const tapNodeOf = (rig: RigState | null) =>
-  rig?.graph?.nodes.find((n) => n.type === "delay" && !n.bypass) ?? rig?.graph?.nodes.find((n) => n.type === "delay")
+  rig?.graph?.nodes.find((n) => hasTempo(n.type) && !n.bypass) ?? rig?.graph?.nodes.find((n) => hasTempo(n.type))
 
 // Tap tempo for a delay: the tempo and the echo time; MIDI-learnable on the MIDI tab.
 export const TapButton = (h: H, n: NodeState, cls: string) => {
@@ -411,12 +412,9 @@ const TailGraph = (h: H, n: NodeState) => {
 
 // Echo repeats: one bar per repeat, each `feedback` times the last.
 const EchoGraph = (h: H, n: NodeState) => {
-  const fb = n.params.find((p) => p.id === "feedback")?.value ?? 0.3
-  const mix = n.params.find((p) => p.id === "mix")?.value ?? 0.3
   const ms = echoMs(n)
   const W = 300, H0 = 120, span = Math.max(ms * 8, 1000)
-  const bars: Array<[number, number]> = [[0, 1]]
-  for (let k = 1, a = mix; k <= 12 && a > 0.01 && k * ms <= span; k++, a *= fb) bars.push([k * ms, a])
+  const bars: Array<[number, number]> = [[0, 1], ...echoTaps(n, span, n.type === "tape" ? 36 : 12).map(([t, a]) => [t, Math.min(1, a)] as [number, number])]
   return h.svg.class("side-graph").attrs({ viewBox: `0 0 ${W} ${H0 + 14}`, role: "img", "aria-label": `Echoes every ${Math.round(ms)} ms` }).children(
     h.line.attrs({ x1: "8", y1: String(H0), x2: String(W - 8), y2: String(H0), stroke: "#262c38" }),
     bars.map(([t, a], i) => {
@@ -470,7 +468,7 @@ const SidePanel = (h: H, n: NodeState, rig: RigState, varying: Set<string>) => {
   const desc = rig.catalog.find((c) => c.type === n.type)?.description
   return h.div.class("side-body").children(
     (n.type === "reverb" || n.type === "ambient") && [h.h4.key("h-tail").children("Tail"), TailGraph(h, n)],
-    n.type === "delay" && [
+    hasTempo(n.type) && [
       h.h4.key("h-echo").children("Echoes"),
       EchoGraph(h, n),
       h.div.key("tap").class("tap-row").children(TapButton(h, n, "big"), h.span.class("hint").children(delayTimeText(n)))
@@ -489,7 +487,7 @@ export const Editor = (h: H, n: NodeState, model: AppModel, rig: RigState) => {
   const kind = n.type === "nam" ? "nam" : n.type === "ir" ? "ir" : null
   const asset = assetLabel(n, rig.library)
   const varying = sceneVarying(liveScenes(rig), n.id)
-  const knobs = n.params.filter((p) => p.kind === "continuous" && !(n.type === "delay" && p.id === "bpm"))
+  const knobs = n.params.filter((p) => p.kind === "continuous" && !(hasTempo(n.type) && p.id === "bpm"))
   const switches = n.params.filter((p) => p.kind !== "continuous")
   const menuParam = model.knobMenu?.node === n.id ? n.params.find((p) => p.id === model.knobMenu?.param) : undefined
   const changed = n.params.filter((p) => varying.has(p.id)).length

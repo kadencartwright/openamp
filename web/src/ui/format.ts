@@ -34,7 +34,8 @@ export const formatValue = (p: ParamDesc, v: number): string => {
     case "%":
       return `${v.toFixed(0)}%`
     case "":
-      return p.max <= 1 && p.min >= 0 ? `${Math.round(v * 100)}%` : v.toFixed(2)
+      // 0..1 (or a little past, like the tape echo's runaway Repeats) reads as a percentage.
+      return p.max <= 1.101 && p.min >= 0 ? `${Math.round(v * 100)}%` : v.toFixed(2)
     default:
       return `${v.toFixed(2)} ${p.unit}`
   }

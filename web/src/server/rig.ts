@@ -15,6 +15,7 @@ import * as path from "node:path"
 import {
   captureScene,
   defaultScenes,
+  hasTempo,
   tapTempo,
   GraphOpError,
   insertAfter,
@@ -599,7 +600,7 @@ export const makeRig = Effect.gen(function*() {
   const tap = (node: string, now: number = Date.now()) =>
     Effect.gen(function*() {
       const n = nodeState(node)
-      if (!n || n.type !== "delay") return yield* fail("tap tempo needs a delay block")
+      if (!n || !hasTempo(n.type)) return yield* fail("tap tempo needs a delay or tape echo block")
       const r = tapTempo(taps.get(node) ?? [], now)
       taps.set(node, r.taps)
       if (r.intervalMs === null || r.bpm === null) return { bpm: null }

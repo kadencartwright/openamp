@@ -69,7 +69,7 @@ export const StageTab = (h: H, rig: RigState, t: Telemetry | null) => {
           ),
           h.span.class("stage-tap-ms").children(`${syncName && syncName !== "free" ? `${syncName} · ` : ""}${Math.round(echoMs(tap))} ms`)
         )
-        : h.div.class("stage-tap none").children(h.span.class("hint").children("No delay in this preset")),
+        : h.div.class("stage-tap none").children(h.span.class("hint").children("No delay or tape echo in this preset")),
       TunerCard(h, t),
       h.div.class(`stage-out${over ? " clip" : ""}`).children(
         h.span.class("stage-out-label").children("OUTPUT"),

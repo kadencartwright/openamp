@@ -39,6 +39,9 @@ constexpr TypeEntry kTypes[] = {
     {"pan", "Pan (mono to stereo)", "utility", "Constant-power mono to stereo"},
     {"chorus", "Stereo chorus", "modulation", "Modulated delay chorus, L/R LFOs offset for width"},
     {"delay", "Stereo delay", "time", "Dual delay with tap tempo sync, ping-pong and damped feedback"},
+    {"tape", "Tape echo", "time",
+     "Tape delay (Space Echo / Echoplex style): up to three playback heads, wow & flutter, tape age and saturation; "
+     "runs away above 100 % repeats; tap tempo sync"},
     {"reverb", "Stereo reverb", "time", "Hall: 8-line FDN reverb"},
     {"ambient", "Ambient reverb", "time",
      "Huge diffused, modulated tails (port of the Cloud Seed algorithm by Ghost Note Audio, MIT)"},
@@ -73,6 +76,7 @@ std::shared_ptr<Node> createNode(const std::string& id, const std::string& type,
   else if (type == "octave") n = std::make_shared<OctaveNode>(id);
   else if (type == "chorus") n = std::make_shared<ChorusNode>(id);
   else if (type == "delay") n = std::make_shared<DelayNode>(id);
+  else if (type == "tape") n = std::make_shared<TapeNode>(id);
   else if (type == "reverb") n = std::make_shared<ReverbNode>(id);
   else if (type == "ambient") n = std::make_shared<AmbientReverbNode>(id);
 #ifdef OPENAMP_WITH_LV2

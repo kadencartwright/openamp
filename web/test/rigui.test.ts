@@ -11,6 +11,7 @@ import {
   calibrationDb,
   captureMake,
   captureOf,
+  echoTaps,
   filterItems,
   groupItems,
   initials,
@@ -23,7 +24,8 @@ import {
   tileSubtitle,
   tileValues
 } from "../src/ui/rigInfo.ts"
-import { grText } from "../src/ui/format.ts"
+import { formatValue, grText } from "../src/ui/format.ts"
+import { tapNodeOf } from "../src/ui/rigView.ts"
 import { SendRpc } from "../src/ui/services.ts"
 import { tunerState } from "../src/ui/tuner.ts"
 
@@ -266,6 +268,44 @@ describe("poly octave", () => {
     assert.strictEqual(tileSubtitle({ ...oct, params: oct.params.map((x) => ({ ...x, value: 0 })) }, rig), "silent")
     assert.deepStrictEqual(tileValues(oct), [["−1 oct", "50%"], ["+1 oct", "60%"]])
     assert.deepStrictEqual(stageSwitches({ ...graph, nodes: [...graph.nodes, oct] }).map((n) => n.id), ["od1", "dly", "verb", "oct"])
+  })
+})
+
+describe("tape echo", () => {
+  const tape = (vals: Record<string, number> = {}) =>
+    node("tape", "tape", [
+      p("time_ms", vals.time_ms ?? 300, { unit: "ms", min: 40, max: 2000, log: true }),
+      p("feedback", vals.feedback ?? 0.5, { max: 1.1 }),
+      p("mix", vals.mix ?? 0.4),
+      { ...p("heads", vals.heads ?? 0, { kind: "choice", min: 0, max: 3 }), choices: ["long", "short + long", "middle + long", "all three"] },
+      { ...p("sync", vals.sync ?? 0, { kind: "choice", min: 0, max: 5 }), choices: ["free", "1/4", "dotted 1/8", "1/8", "1/4 triplet", "1/2"] },
+      p("bpm", vals.bpm ?? 120, { min: 40, max: 240 })
+    ], { inputs: 2, outputs: 2 })
+
+  it("shows its echo time and heads on the tile, and gets a stage footswitch", () => {
+    assert.deepStrictEqual(tileValues(tape()), [["Echo", "300 ms"], ["Mix", "40%"]])
+    assert.strictEqual(tileSubtitle(tape(), rig), "1 head")
+    assert.strictEqual(tileSubtitle(tape({ heads: 1 }), rig), "short+long")
+    assert.strictEqual(tileSubtitle(tape({ heads: 3, sync: 2, bpm: 100 }), rig), "dotted 1/8")
+    assert.deepStrictEqual(tileValues(tape({ sync: 2, bpm: 100 }))[0], ["Echo", "450 ms"])
+    // Repeats run to 110 % (an engine float: 1.1000000238): still a percentage.
+    assert.strictEqual(formatValue(p("feedback", 1.05, { max: 1.1000000238 }), 1.05), "105%")
+    assert.deepStrictEqual(stageSwitches({ ...graph, nodes: [...graph.nodes, tape()] }).map((n) => n.id), ["od1", "dly", "verb", "tape"])
+  })
+
+  it("echo graph: one head repeats every Time; with all three, every head feeds the repeats", () => {
+    const one = echoTaps(tape(), 1500)
+    assert.deepStrictEqual(one.map(([t]) => Math.round(t)), [300, 600, 900, 1200, 1500])
+    assert.ok(Math.abs(one[0]![1] - 0.4) < 1e-9 && Math.abs(one[1]![1] - 0.2) < 1e-9)
+    const all = echoTaps(tape({ heads: 3, feedback: 0.6 }), 600)
+    // 100, 200, 300 ms from the hit, then the repeats of those through every head.
+    assert.deepStrictEqual(all.map(([t]) => Math.round(t)), [100, 200, 300, 400, 500, 600])
+    assert.ok(all[3]![1] > 0 && all.every(([, a]) => a <= 0.4))
+  })
+
+  it("tap tempo drives it (the tempo stays song-wide), also on the stage screen", () => {
+    const withTape = { ...rig, graph: { ...graph, nodes: graph.nodes.filter((n) => n.type !== "delay").concat(tape()) } }
+    assert.strictEqual(tapNodeOf(withTape)?.id, "tape")
   })
 })
 

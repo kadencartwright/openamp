@@ -209,6 +209,8 @@ describe("scenes", () => {
       }]
     }
     expect(captureScene(dly, "A").params).toEqual({ dly: { mix: 0.2 } })
+    const tape: GraphState = { ...dly, nodes: [{ ...dly.nodes[0]!, id: "tape", type: "tape" }] }
+    expect(captureScene(tape, "A").params).toEqual({ tape: { mix: 0.2 } })
     // an old scene that did store a tempo does not drag it back
     expect(sceneBatch(dly, { name: "B", params: { dly: { mix: 0.4, bpm: 120 } }, bypass: {} }).params).toEqual([
       { node: "dly", param: "mix", value: 0.4 }

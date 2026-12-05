@@ -1,7 +1,7 @@
 // Pure helpers behind the pedalboard, capture picker and stage views: what a
 // pedal tile shows, which scenes change what, how captures group and filter.
 // Kept free of the view code so they are easy to test.
-import { captureScene } from "../shared/graphOps.ts"
+import { captureScene, hasTempo } from "../shared/graphOps.ts"
 import type { CatalogEntry, GraphState, LibraryItem, NodeState, ParamDesc, RigState, Scene } from "../shared/protocol.ts"
 import { splitPort } from "../shared/protocol.ts"
 import { assetLabel, formatValue, typeLabel } from "./format.ts"
@@ -21,6 +21,7 @@ const TYPE_COLORS: Record<string, string> = {
   octave: "#9b7bea",
   chorus: "#5aa9e6",
   delay: "#3fa7a0",
+  tape: "#c98a5a",
   reverb: "#3fa7a0",
   ambient: "#3fa7a0",
   lv2: "#b05fc2"
@@ -41,6 +42,7 @@ const SHORT: Record<string, string> = {
   pan: "Pan",
   chorus: "Chorus",
   delay: "Delay",
+  tape: "Tape",
   reverb: "Hall reverb",
   ambient: "Ambient",
   input: "IN",
@@ -85,7 +87,7 @@ export const compactValue = (p: ParamDesc, v: number): string => {
 }
 
 export const tileValues = (n: NodeState): Array<[string, string]> => {
-  if (n.type === "delay") {
+  if (hasTempo(n.type)) {
     const ms = echoMs(n)
     const mix = param(n, "mix")
     return [["Echo", `${Math.round(ms)} ms`], ...(mix ? [["Mix", compactValue(mix, paramValue(mix))] as [string, string]] : [])]
@@ -126,18 +128,57 @@ export const tileSubtitle = (n: NodeState, rig: RigState): string => {
     const sync = s ? Math.round(paramValue(s)) : 0
     return sync > 0 ? s?.choices?.[sync] ?? "sync" : "free time"
   }
+  if (n.type === "tape") {
+    // The note value when synced (as on the delay), else the heads playing.
+    const s = param(n, "sync")
+    const sync = s ? Math.round(paramValue(s)) : 0
+    if (sync > 0) return s?.choices?.[sync] ?? "sync"
+    const heads = param(n, "heads")
+    return TAPE_HEADS_SHORT[heads ? Math.round(paramValue(heads)) : 0] ?? "1 head"
+  }
   if (n.type === "nam" || n.type === "ir") return assetLabel(n, rig.library) ?? "no file"
   return n.id
 }
 
 const SYNC_FACTORS = [0, 1, 0.75, 0.5, 2 / 3, 2]
+const TAPE_HEADS_SHORT = ["1 head", "short+long", "mid+long", "3 heads"]
 
 // The delay's echo time in ms, following tempo sync the way the engine does.
 export const echoMs = (n: NodeState): number => {
   const sync = Math.round(param(n, "sync")?.value ?? 0)
   const bpm = param(n, "bpm")?.value ?? 120
+  const lo = n.type === "tape" ? 40 : 1
   if (sync <= 0 || sync >= SYNC_FACTORS.length) return param(n, "time_ms")?.value ?? 0
-  return Math.min(2000, (60000 / bpm) * SYNC_FACTORS[sync]!)
+  return Math.max(lo, Math.min(2000, (60000 / bpm) * SYNC_FACTORS[sync]!))
+}
+
+// The tape echo's playback heads per Heads setting, in thirds of Time.
+const TAPE_HEADS: ReadonlyArray<ReadonlyArray<number>> = [[3], [1, 3], [2, 3], [1, 2, 3]]
+
+// Echoes after a single hit, as [ms, level relative to the dry hit], for the
+// echo graph. The tape echo's heads all feed the repeats (as the engine
+// does: the heads' average goes back to the tape); the tape's losses are left out.
+export const echoTaps = (n: NodeState, span: number, max = 24): Array<[number, number]> => {
+  const ms = echoMs(n)
+  const fb = param(n, "feedback")?.value ?? 0.3
+  const mix = param(n, "mix")?.value ?? 0.3
+  const out: Array<[number, number]> = []
+  if (ms <= 0) return out
+  if (n.type !== "tape") {
+    for (let k = 1, a = mix; k <= max && a > 0.01 && k * ms <= span; k++, a *= fb) out.push([k * ms, a])
+    return out
+  }
+  const heads = TAPE_HEADS[Math.round(param(n, "heads")?.value ?? 0)] ?? TAPE_HEADS[0]!
+  const unit = ms / 3, steps = Math.floor(span / unit)
+  const tape: Array<number> = [1]
+  for (let k = 1; k <= steps; k++) {
+    const h = heads.reduce((s, p) => s + (tape[k - p] ?? 0), 0) / heads.length
+    tape.push(fb * h)
+    const a = h * Math.sqrt(heads.length) * mix
+    if (a > 0.01) out.push([k * unit, a])
+    if (out.length >= max) break
+  }
+  return out
 }
 
 // ---------------------------------------------------------------- signal path
@@ -194,7 +235,8 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
         lines.push(voicing?.choices?.[vi] ? `${name} · ${voicing.choices[vi]}` : name)
         break
       }
-      case "delay": {
+      case "delay":
+      case "tape": {
         const mix = v("mix"), fb = v("feedback")
         lines.push(`${name}${mix !== undefined ? ` ${Math.round(mix * 100)}%` : ""}${fb !== undefined ? ` · fb ${Math.round(fb * 100)}%` : ""}`)
         break
@@ -213,7 +255,7 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
 }
 
 // Blocks that get a big footswitch on the stage screen.
-const STAGE_TYPES = new Set(["comp", "octave", "drive", "chorus", "delay", "reverb", "ambient", "lv2", "nam"])
+const STAGE_TYPES = new Set(["comp", "octave", "drive", "chorus", "delay", "tape", "reverb", "ambient", "lv2", "nam"])
 export const stageSwitches = (g: GraphState): Array<NodeState> =>
   g.nodes.filter((n) => n.bypassable && STAGE_TYPES.has(n.type) && n.type !== "nam").slice(0, 6)
 

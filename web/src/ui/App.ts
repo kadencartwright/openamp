@@ -12,7 +12,8 @@ import { fromSlider, sceneLetter, SLIDER_STEPS, typeLabel } from "./format.ts"
 import type { H, Tab } from "./model.ts"
 import { AppMessage, AppModel, ab, initialModel, M, rpc } from "./model.ts"
 import { cabAfter, PickerSheet, pickPlan } from "./picker.ts"
-import { libraryItemOf, RigTab, TopBar } from "./rigView.ts"
+import { hasTempo } from "../shared/graphOps.ts"
+import { libraryItemOf, RigTab, tapNodeOf, TopBar } from "./rigView.ts"
 import { rankIrs, captureOf, stageSwitches } from "./rigInfo.ts"
 import {
   CommandLayers,
@@ -187,7 +188,7 @@ const MidiTab = (h: H, rig: RigState) => {
       ? `${t.node} tap tempo`
       : "Mute"
   const bypassable = rig.graph?.nodes.filter((n) => n.bypassable && n.type !== "input" && n.type !== "output") ?? []
-  const delays = rig.graph?.nodes.filter((n) => n.type === "delay") ?? []
+  const delays = rig.graph?.nodes.filter((n) => hasTempo(n.type)) ?? []
   const learnButton = (t: MidiTarget, label: string) =>
     h.button.key(label).class(learning && targetText(learning) === targetText(t) ? "active" : "")
       .on("click", M.PressedLearn({ target: t })).children(label)
@@ -400,7 +401,7 @@ export const AppNoDeps = Html.component({
     },
     PressedStageTap: ($) => {
       const rig = rigOf($.queries.rig)
-      const n = rig?.graph?.nodes.find((x) => x.type === "delay" && !x.bypass) ?? rig?.graph?.nodes.find((x) => x.type === "delay")
+      const n = tapNodeOf(rig)
       return n ? $.run(rpc({ _tag: "Tap", node: n.id })) : $.model
     },
     PressedStageMute: ($) => $.run(rpc({ _tag: "Mute", on: !(telemetryOf($.queries.telemetry)?.muted ?? false) })),
