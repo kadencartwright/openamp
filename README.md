@@ -408,7 +408,20 @@ PipeWire's port naming don't matter:
 | `openamp:out_2` | `~Scarlett.*:playback_(FR\|AUX1)$` |
 
 Autoconnect runs again whenever ports appear, so you can plug the interface in
-after OpenAmp has started. To find the real names on your machine:
+after OpenAmp has started.
+
+**These are only the defaults: the routing you last used wins.** The engine
+remembers what each of its ports is connected to, whoever made the connection
+(the I/O tab, qpwgraph, `pw-link`), in `~/.local/state/openamp/routing.json`.
+After a restart, a reboot or re-plugging, every port that has been routed once
+goes back to its remembered connections; the defaults above only apply to a
+port that never was. Re-routing replaces what is remembered (moving the
+outputs to a headphone amp, then back to the Scarlett, sticks either way).
+Unplugging a device does not count as re-routing: it is reconnected when it
+comes back. To return to the defaults, stop the engine, delete `routing.json`
+and start it again. `openamp-ctl status` shows what is remembered.
+
+To find the real names on your machine:
 
 ```sh
 aplay -l; arecord -l                         # is the 2i2 there? ("Scarlett 2i2 USB")
@@ -420,9 +433,9 @@ wpctl status                                 # devices, profiles, default sinks
 amixer -c USB scontrols                      # the 2i2's mixer controls (Direct Monitor etc.)
 ```
 
-If the names differ, set `services.openamp.engine.connectInputs` /
-`connectOutputs` (or `--connect-in` / `--connect-out`), or route by hand in the
-I/O tab or with qpwgraph (`--no-autoconnect`).
+If the names differ, route by hand in the I/O tab or with qpwgraph (it is
+remembered), or change the defaults with `services.openamp.engine.connectInputs`
+/ `connectOutputs` (`--connect-in` / `--connect-out`).
 
 **Direct Monitor must be off.** Otherwise you hear the dry guitar on top of the
 amp. Press the front-panel Direct Monitor button so that its LED is off, or set
@@ -484,8 +497,8 @@ All options are under `services.openamp`. Defaults are shown.
 | `engine.sampleRate` | `48000` | rate the engine runs the PipeWire graph at. Set it to a fixed-rate interface's own rate (e.g. `44100` for a Mooer GE150 Pro Li); NAM captures then run at their 48 kHz training rate behind a resampler (~0.6 ms), and the rate is added to PipeWire's allowed rates. A rate change while running restarts the engine |
 | `engine.blockSize` | `64` | `32`, `64`, `128` or `256`; engine block and the PipeWire quantum requested for the engine only |
 | `engine.jackClientName` | `"openamp"` | JACK client name |
-| `engine.connectInputs` | Scarlett input regex | sources per engine input; `~` prefix = regex, `\|` joins several |
-| `engine.connectOutputs` | Scarlett line outs 1/2 | destinations per engine output |
+| `engine.connectInputs` | Scarlett input regex | default sources per engine input (the last-used routing wins); `~` prefix = regex, `\|` joins several |
+| `engine.connectOutputs` | Scarlett line outs 1/2 | default destinations per engine output (the last-used routing wins) |
 | `engine.connectMidi` | `[]` | MIDI sources (foot controllers) for `midi_in` |
 | `engine.march` | `null` | build the engine with `-march=…` (e.g. `x86-64-v3`, `x86-64-v4`; local rebuild) |
 | `engine.extraArgs` | `[]` | extra `openamp-engine` flags |
@@ -592,9 +605,10 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (83 test cases / 2,485 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (88 test cases / 2,505 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
+  - **Remembered routing:** a never-routed port keeps its default; re-routing replaces the memory (also while the old device is unplugged); an unplugged device is kept, also beside a mirror; a deliberate disconnect is remembered, down to "nothing"; the file round-trips, and messy or broken files are cleaned up or ignored.
   - **Signal correctness:**
     - Stereo independence: there is no bleed between per-output chains.
     - The NAM node's output equals NeuralAmpModelerCore's output exactly.
@@ -621,6 +635,7 @@ Coverage:
   - **Everything before:** model info (capture level, calibration, what the capture includes), graph operations (including stereo spread on insert), tap tempo (averaging, restart after a pause, clamping), template scenes, tempo kept out of scenes, the TAP button and echo-time readout, config and request guard (loopback default, DNS rebinding, CSRF, origin, token, unknown peer treated as remote), template expansion, PKCE, the TONE3000 token being sent only to tone3000.com over https, the UI page always being sent fresh after an update (no stale blank page), and UI update/view stories (happy-dom).
 - **Integration** (`tests/integration.sh`, also a flake check):
   - Real jackd with the dummy driver, regex autoconnect, and the security HTTP codes.
+  - Remembered routing: a re-routed output and a client that goes away are remembered; after an engine restart the re-routed output beats its configured default, and the client is reconnected when it comes back.
   - A chain edit and a parameter change through the UI API.
   - `AssignAssets` (the picker's one-step load) applies its switches and writes them into every scene (a scene change doesn't undo them), and rejects the whole request, changing nothing, if a block or library item is unknown (an engine failure part-way restores the files already swapped); `SetFavourite` refuses a missing item.
   - MIDI note → scene, with the MIDI source hot-plugged.

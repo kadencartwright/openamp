@@ -2,10 +2,12 @@
 // (pw-jack) or a real jackd; the code is identical for both.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <vector>
 
 #include "backend/backend.h"
+#include "backend/routing_memory.h"
 
 typedef struct _jack_client jack_client_t;
 typedef struct _jack_port jack_port_t;
@@ -21,6 +23,10 @@ struct JackConfig {
   // A port spec starting with '~' is a regular expression (jack_get_ports),
   // e.g. "~Scarlett 2i2.*capture_(FL|AUX0)", so configs survive USB serials and
   // re-plugging. Autoconnect re-runs whenever ports appear.
+  // Where the last-used routing is kept (empty: not remembered). A port that
+  // has been routed once follows its remembered connections; the specs above
+  // are only the defaults for ports that never were.
+  std::string routingFile;
   bool midi = true;
 };
 
@@ -51,7 +57,10 @@ class JackBackend final : public AudioBackend {
   static int srateCb(unsigned nframes, void* arg);
   static void shutdownCb(void* arg);
   static void portRegCb(unsigned port, int registered, void* arg);
+  static void portConnectCb(unsigned a, unsigned b, int connected, void* arg);
   void autoconnect();
+  void rememberRouting();
+  std::vector<std::pair<std::string, jack_port_t*>> ownPorts() const;
 
   Engine& engine_;
   JackConfig opts_;
@@ -66,6 +75,13 @@ class JackBackend final : public AudioBackend {
   std::atomic<double> newRate_{0.0};  // set by the sample-rate callback
   std::atomic<std::uint64_t> xruns_{0};
   std::atomic<bool> portsChanged_{false};
+  // Connections changed (or a port went away): remember the routing once it
+  // has been quiet for a moment, so an unplug's link and port removals land
+  // together and the unplugged device is not forgotten.
+  std::atomic<bool> connsChanged_{false};
+  bool rememberPending_ = false;
+  std::chrono::steady_clock::time_point lastConnChange_{};
+  RoutingMemory memory_;  // main thread only (poll / start); status() copies under logMutex_
   mutable std::mutex logMutex_;
   json connectLog_ = json::array();
 };

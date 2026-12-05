@@ -164,7 +164,10 @@ const IoTab = (h: H, rig: RigState, t: Telemetry | null, model: AppModel) => {
         )
         : h.p.class("hint").children(
           model.ports === null ? "Tap Refresh to list JACK/PipeWire ports." : "This backend has no ports to route."
-        )
+        ),
+      h.p.class("hint").children(
+        "OpenAmp remembers these connections, also ones made in qpwgraph or pw-link, and restores them after a restart or when the device is plugged back in."
+      )
     )
   )
 }

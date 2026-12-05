@@ -4,11 +4,15 @@
 #include <jack/midiport.h>
 
 #include <cstring>
+#include <iostream>
 #include <sstream>
 
 namespace openamp {
 
 namespace {
+// How long connections must stay unchanged before they are remembered.
+constexpr auto kRoutingSettle = std::chrono::milliseconds(750);
+
 std::vector<std::string> splitBar(const std::string& s) {
   if (!s.empty() && s[0] == '~') return {s};  // a regex keeps its own '|'
   std::vector<std::string> out;
@@ -20,7 +24,9 @@ std::vector<std::string> splitBar(const std::string& s) {
 }
 }  // namespace
 
-JackBackend::JackBackend(Engine& engine, JackConfig opts) : engine_(engine), opts_(std::move(opts)) {}
+JackBackend::JackBackend(Engine& engine, JackConfig opts) : engine_(engine), opts_(std::move(opts)) {
+  if (!opts_.routingFile.empty()) memory_ = RoutingMemory::load(opts_.routingFile);
+}
 
 JackBackend::~JackBackend() { stop(); }
 
@@ -56,6 +62,7 @@ void JackBackend::open() {
   jack_set_sample_rate_callback(client_, &JackBackend::srateCb, this);
   jack_on_shutdown(client_, &JackBackend::shutdownCb, this);
   jack_set_port_registration_callback(client_, &JackBackend::portRegCb, this);
+  if (!opts_.routingFile.empty()) jack_set_port_connect_callback(client_, &JackBackend::portConnectCb, this);
 }
 
 int JackBackend::processCb(unsigned nframes, void* arg) {
@@ -110,11 +117,59 @@ void JackBackend::shutdownCb(void* arg) { static_cast<JackBackend*>(arg)->shutdo
 
 void JackBackend::portRegCb(unsigned, int registered, void* arg) {
   // Notification thread: no JACK calls allowed here, just flag it.
-  if (registered) static_cast<JackBackend*>(arg)->portsChanged_ = true;
+  auto* self = static_cast<JackBackend*>(arg);
+  if (registered) self->portsChanged_ = true;
+  else self->connsChanged_ = true;  // a device going away: let it settle before remembering
+}
+
+void JackBackend::portConnectCb(unsigned, unsigned, int, void* arg) {
+  static_cast<JackBackend*>(arg)->connsChanged_ = true;
 }
 
 void JackBackend::poll() {
-  if (client_ && portsChanged_.exchange(false)) autoconnect();
+  if (!client_) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (connsChanged_.exchange(false)) {
+    rememberPending_ = true;
+    lastConnChange_ = now;
+  }
+  if (rememberPending_ && now - lastConnChange_ >= kRoutingSettle) {
+    rememberPending_ = false;
+    if (!shutdown_) rememberRouting();
+  }
+  // Re-routing waits until the latest change is remembered, so a device
+  // appearing right after a manual disconnect does not bring the old link back.
+  if (!rememberPending_ && portsChanged_.exchange(false)) autoconnect();
+}
+
+std::vector<std::pair<std::string, jack_port_t*>> JackBackend::ownPorts() const {
+  std::vector<std::pair<std::string, jack_port_t*>> v;
+  for (auto* p : in_) v.emplace_back(jack_port_short_name(p), p);
+  for (auto* p : out_) v.emplace_back(jack_port_short_name(p), p);
+  if (midiIn_) v.emplace_back(jack_port_short_name(midiIn_), midiIn_);
+  return v;
+}
+
+void JackBackend::rememberRouting() {
+  if (opts_.routingFile.empty()) return;
+  RoutingMemory next = memory_;
+  const auto exists = [this](const std::string& name) { return jack_port_by_name(client_, name.c_str()) != nullptr; };
+  for (const auto& [name, port] : ownPorts()) {
+    std::vector<std::string> now;
+    if (const char** cs = jack_port_get_all_connections(client_, port)) {
+      for (int k = 0; cs[k]; ++k) now.emplace_back(cs[k]);
+      jack_free(cs);
+    }
+    if (auto r = rememberPort(memory_.find(name), std::move(now), exists)) next.ports[name] = std::move(*r);
+    else next.ports.erase(name);
+  }
+  if (next.ports == memory_.ports) return;
+  if (!next.save(opts_.routingFile)) {
+    std::cerr << "openamp-engine: could not save the routing to " << opts_.routingFile << "\n";
+    return;
+  }
+  std::lock_guard lk(logMutex_);
+  memory_ = std::move(next);
 }
 
 void JackBackend::start() {
@@ -141,13 +196,33 @@ void JackBackend::autoconnect() {
     const int rc = jack_connect(client_, src.c_str(), dst.c_str());
     log.push_back(json{{"spec", spec}, {"from", src}, {"to", dst}, {"ok", rc == 0 || rc == EEXIST}});
   };
-  for (std::size_t c = 0; c < opts_.connectInputs.size() && c < in_.size(); ++c)
+  // A port routed before follows its remembered peers (those present now);
+  // the configured specs are only the defaults for ports that never were.
+  auto remembered = [&](jack_port_t* own, bool ownIsSink) {
+    const auto peers = memory_.find(jack_port_short_name(own));
+    if (!peers) return false;
+    for (const auto& peer : *peers) {
+      if (!jack_port_by_name(client_, peer.c_str())) {
+        log.push_back(json{{"spec", peer}, {"remembered", true}, {"ok", false}, {"error", "not present"}});
+        continue;
+      }
+      const std::string src = ownIsSink ? peer : jack_port_name(own), dst = ownIsSink ? jack_port_name(own) : peer;
+      const int rc = jack_connect(client_, src.c_str(), dst.c_str());
+      log.push_back(json{{"spec", peer}, {"remembered", true}, {"from", src}, {"to", dst}, {"ok", rc == 0 || rc == EEXIST}});
+    }
+    return true;
+  };
+  for (std::size_t c = 0; c < in_.size(); ++c) {
+    if (remembered(in_[c], true) || c >= opts_.connectInputs.size()) continue;
     for (const auto& p : splitBar(opts_.connectInputs[c]))
       link(p, resolve(p, JackPortIsOutput, JACK_DEFAULT_AUDIO_TYPE), jack_port_name(in_[c]));
-  for (std::size_t c = 0; c < opts_.connectOutputs.size() && c < out_.size(); ++c)
+  }
+  for (std::size_t c = 0; c < out_.size(); ++c) {
+    if (remembered(out_[c], false) || c >= opts_.connectOutputs.size()) continue;
     for (const auto& p : splitBar(opts_.connectOutputs[c]))
       link(p, jack_port_name(out_[c]), resolve(p, JackPortIsInput, JACK_DEFAULT_AUDIO_TYPE));
-  if (midiIn_)
+  }
+  if (midiIn_ && !remembered(midiIn_, true))
     for (const auto& spec : opts_.connectMidi)
       for (const auto& p : splitBar(spec))
         link(p, resolve(p, JackPortIsOutput, JACK_DEFAULT_MIDI_TYPE), jack_port_name(midiIn_));
@@ -173,6 +248,11 @@ json JackBackend::status() const {
             std::lock_guard lk(logMutex_);
             return connectLog_;
           }()}};
+  if (!opts_.routingFile.empty()) {
+    std::lock_guard lk(logMutex_);
+    s["routing_file"] = opts_.routingFile;
+    s["routing"] = memory_.toJson()["ports"];
+  }
   if (client_) {
     s["cpu_load_pct"] = jack_cpu_load(client_);
     // Latency the graph reports between our ports and the hardware (frames).

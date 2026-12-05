@@ -75,6 +75,7 @@ add_library(openamp_core STATIC
   src/engine.cpp
   src/control_server.cpp
   src/backend/virtual_backend.cpp
+  src/backend/routing_memory.cpp
   src/offline.cpp
 )
 target_include_directories(openamp_core PUBLIC src)
@@ -134,6 +135,7 @@ if(OPENAMP_BUILD_TESTS)
     tests/test_stress.cpp
     tests/test_ambient.cpp
     tests/test_tuner.cpp
+    tests/test_routing.cpp
     $<TARGET_OBJECTS:openamp_rt_alloc>)
   target_link_libraries(openamp-tests PRIVATE openamp_core doctest::doctest)
   target_compile_definitions(openamp-tests PRIVATE

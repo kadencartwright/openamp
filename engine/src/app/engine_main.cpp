@@ -43,6 +43,10 @@ Usage: openamp-engine [options]
                               A port starting with '~' is a regex, e.g.
                               '~Scarlett.*capture_(FL|AUX0)'; autoconnect re-runs
                               when ports appear (USB hotplug)
+  --routing-file PATH         remember the last-used connections here; a port
+                              routed once follows them (restarts, re-plugging)
+                              and the --connect-* specs only apply to ports
+                              that never were
   --no-midi                   do not create the midi_in port
   --list-ports                print JACK ports as JSON and exit
  virtual:
@@ -85,6 +89,7 @@ int main(int argc, char** argv) {
       if (args.has("connect-in")) jo.connectInputs = cli::splitComma(args.get("connect-in"));
       if (args.has("connect-out")) jo.connectOutputs = cli::splitComma(args.get("connect-out"));
       if (args.has("connect-midi")) jo.connectMidi = cli::splitComma(args.get("connect-midi"));
+      jo.routingFile = args.get("routing-file");
       jo.midi = !args.has("no-midi");
       auto jb = std::make_unique<JackBackend>(*engine, jo);
       jb->open();

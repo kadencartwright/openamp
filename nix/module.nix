@@ -139,8 +139,11 @@ let
 
   # Wrapper scripts (not raw ExecStart lines): systemd would expand the `$`
   # in port regexes. Paths come from the directories systemd creates.
+  # The JACK engine remembers the last-used routing in the state directory.
   engineScript = pkgs.writeShellScript "openamp-engine-start" ''
-    exec ${enginePackage}/bin/openamp-engine --socket "$RUNTIME_DIRECTORY/engine.sock" ${escapeShellArgs engineArgs}
+    exec ${enginePackage}/bin/openamp-engine --socket "$RUNTIME_DIRECTORY/engine.sock" ${
+      lib.optionalString (cfg.engine.backend == "jack") ''--routing-file "$STATE_DIRECTORY/routing.json" ''
+    }${escapeShellArgs engineArgs}
   '';
   controlScript = pkgs.writeShellScript "openamp-control-start" ''
     exec ${webPackage}/bin/openamp-control --engine-socket "$XDG_RUNTIME_DIR/openamp/engine.sock" \
@@ -235,25 +238,34 @@ in
         default = defaultIn;
         defaultText = literalExpression ''[ "~Scarlett.*:capture_(FL|AUX0)$" ] # when scarlett.enable'';
         description = ''
-          Source port for each engine input (in_1, in_2, ...). A spec starting
-          with `~` is a POSIX regular expression matched against JACK port names
-          (so the device's USB serial does not matter); several specs for one
-          input are joined with `|` (not inside a regex). Autoconnect re-runs
-          when ports appear, so plugging the interface in later works.
-          Discover names with `pw-jack jack_lsp -p` (see README).
+          Default source port for each engine input (in_1, in_2, ...), used
+          until that input is routed some other way. The engine remembers the
+          last-used connections (made in the UI's I/O tab, qpwgraph, pw-link...)
+          in `~/.local/state/openamp/routing.json` and follows those from then
+          on, across restarts and re-plugging; delete the file to go back to
+          these defaults. A spec starting with `~` is a POSIX regular
+          expression matched against JACK port names (so the device's USB
+          serial does not matter); several specs for one input are joined with
+          `|` (not inside a regex). Autoconnect re-runs when ports appear, so
+          plugging the interface in later works. Discover names with
+          `pw-jack jack_lsp -p` (see README).
         '';
       };
       connectOutputs = mkOption {
         type = types.listOf types.str;
         default = defaultOut;
         defaultText = literalExpression ''[ "~Scarlett.*:playback_(FL|AUX0)$" "~Scarlett.*:playback_(FR|AUX1)$" ]'';
-        description = "Destination port(s) for each engine output (out_1, out_2, ...). Same syntax as connectInputs.";
+        description = ''
+          Default destination port(s) for each engine output (out_1, out_2,
+          ...). Same syntax as connectInputs, and likewise only used until the
+          output has been routed (the last-used routing is remembered).
+        '';
       };
       connectMidi = mkOption {
         type = types.listOf types.str;
         default = [ ];
         example = [ "~.*FCB1010.*" ];
-        description = "MIDI sources (foot controllers) to connect to the engine's midi_in port.";
+        description = "Default MIDI sources (foot controllers) for the engine's midi_in port (the last-used routing is remembered, as for connectInputs).";
       };
       march = mkOption {
         type = types.nullOr types.str;
@@ -471,6 +483,8 @@ in
           ExecStart = engineScript;
           RuntimeDirectory = "openamp";
           RuntimeDirectoryMode = "0700";
+          StateDirectory = "openamp"; # routing.json (shared with the control service)
+          StateDirectoryMode = "0700";
           Restart = "on-failure";
           RestartSec = 2;
           # Exit code 3 = the audio server went away; restart when it returns.
