@@ -760,3 +760,7 @@ The reviewer also checked these and found them sound:
 - **Every loopback connection is trusted.** That includes other local users and a local reverse proxy. Behind a proxy on the same machine (Tailscale serve, caddy), every client looks local, so don't put one in front without its own authentication.
 - **Importing from a path** (Library → path) works only from the laptop itself. Remote clients upload files instead.
 - **One rig at a time:** the engine runs one rig at a time. Preset switches that change structure crossfade over about 6 ms, while scene switches are instant.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled and fetched dependencies keep their own licenses (NAM core: MIT; LV2 plugins and models: per plugin or capture).
