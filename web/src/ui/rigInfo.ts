@@ -18,6 +18,7 @@ const TYPE_COLORS: Record<string, string> = {
   ir: "#6b7fd6",
   drive: "#e0b43b",
   comp: "#d9677f",
+  octave: "#9b7bea",
   chorus: "#5aa9e6",
   delay: "#3fa7a0",
   reverb: "#3fa7a0",
@@ -33,6 +34,7 @@ const SHORT: Record<string, string> = {
   gain: "Gain",
   drive: "Drive",
   comp: "Comp",
+  octave: "Octave",
   nam: "Amp",
   ir: "Cab IR",
   eq: "EQ",
@@ -63,6 +65,7 @@ const TILE_PARAMS: Record<string, ReadonlyArray<[string, string]>> = {
   gain: [["gain_db", "Gain"]],
   drive: [["drive", "Drive"], ["tone", "Tone"]],
   comp: [["input_db", "Input"], ["attack_ms", "Attack"]],
+  octave: [["sub1", "−1 oct"], ["up1", "+1 oct"]],
   nam: [["input_db", "Input"], ["output_db", "Output"]],
   ir: [["mix", "Mix"], ["level_db", "Level"]],
   eq: [["hpf_hz", "Low cut"], ["lpf_hz", "High cut"]],
@@ -107,6 +110,16 @@ export const tileSubtitle = (n: NodeState, rig: RigState): string => {
     const r = param(n, "ratio")
     const v = r ? formatValue(r, paramValue(r)) : null
     return v === "all" ? "all buttons" : v ?? n.id
+  }
+  if (n.type === "octave") {
+    // The voices that are up: "−1 · dry · +1".
+    const on = (id: string) => {
+      const p = param(n, id)
+      return p !== undefined && paramValue(p) > 0.02
+    }
+    const voices = [["sub2", "−2"], ["sub1", "−1"], ["dry", "dry"], ["up1", "+1"], ["up2", "+2"]]
+      .filter(([id]) => on(id!)).map(([, label]) => label)
+    return voices.length ? voices.join(" · ") : "silent"
   }
   if (n.type === "delay") {
     const s = param(n, "sync")
@@ -200,7 +213,7 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
 }
 
 // Blocks that get a big footswitch on the stage screen.
-const STAGE_TYPES = new Set(["comp", "drive", "chorus", "delay", "reverb", "ambient", "lv2", "nam"])
+const STAGE_TYPES = new Set(["comp", "octave", "drive", "chorus", "delay", "reverb", "ambient", "lv2", "nam"])
 export const stageSwitches = (g: GraphState): Array<NodeState> =>
   g.nodes.filter((n) => n.bypassable && STAGE_TYPES.has(n.type) && n.type !== "nam").slice(0, 6)
 

@@ -5,6 +5,7 @@
 #include "nodes/fx_nodes.h"
 #include "nodes/ir_node.h"
 #include "nodes/nam_node.h"
+#include "nodes/octave_node.h"
 #ifdef OPENAMP_WITH_LV2
 #include "nodes/lv2_node.h"
 #endif
@@ -30,6 +31,8 @@ constexpr TypeEntry kTypes[] = {
     {"comp", "FET compressor", "dynamics",
      "1176-style studio compressor (as in the Cali76 pedal): Input drives it, fast attack, 4/8/12/20:1 or all-buttons, dry blend"},
     {"drive", "Drive", "drive", "Overdrive pedal: transparent, mid boost or crunch voicing"},
+    {"octave", "Poly octave", "pitch",
+     "Polyphonic octave generator (POG2-style): -2, -1, dry, +1, +2 octave levels, attack swell, resonant filter, detune"},
     {"nam", "NAM amp", "amp", "Neural Amp Modeler model (.nam: WaveNet, LSTM, ConvNet, Linear, A2 slimmable)"},
     {"ir", "Cabinet IR", "cab", "Impulse-response convolution (WAV)"},
     {"eq", "EQ", "tone", "Low cut, bass, mid, treble, high cut"},
@@ -67,6 +70,7 @@ std::shared_ptr<Node> createNode(const std::string& id, const std::string& type,
   else if (type == "ir") n = std::make_shared<IrNode>(id, c["stereo"].get<bool>());
   else if (type == "drive") n = std::make_shared<DriveNode>(id);
   else if (type == "comp") n = std::make_shared<CompNode>(id);
+  else if (type == "octave") n = std::make_shared<OctaveNode>(id);
   else if (type == "chorus") n = std::make_shared<ChorusNode>(id);
   else if (type == "delay") n = std::make_shared<DelayNode>(id);
   else if (type == "reverb") n = std::make_shared<ReverbNode>(id);

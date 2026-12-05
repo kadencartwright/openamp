@@ -66,6 +66,7 @@ add_library(openamp_core STATIC
   src/nodes/delay_node.cpp
   src/nodes/drive_node.cpp
   src/nodes/comp_node.cpp
+  src/nodes/octave_node.cpp
   src/nodes/chorus_node.cpp
   src/nodes/ambient_node.cpp
   src/nodes/reverb_node.cpp

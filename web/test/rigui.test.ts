@@ -256,6 +256,19 @@ describe("compressor", () => {
     }))
 })
 
+describe("poly octave", () => {
+  const oct = node("oct", "octave", [
+    p("sub2", 0), p("sub1", 0.5), p("dry", 1), p("up1", 0.6), p("up2", 0),
+    p("attack_ms", 1, { unit: "ms", min: 1, max: 2000, log: true })
+  ])
+  it("lists the voices that are up, shows −1 and +1 on its tile, gets a footswitch", () => {
+    assert.strictEqual(tileSubtitle(oct, rig), "−1 · dry · +1")
+    assert.strictEqual(tileSubtitle({ ...oct, params: oct.params.map((x) => ({ ...x, value: 0 })) }, rig), "silent")
+    assert.deepStrictEqual(tileValues(oct), [["−1 oct", "50%"], ["+1 oct", "60%"]])
+    assert.deepStrictEqual(stageSwitches({ ...graph, nodes: [...graph.nodes, oct] }).map((n) => n.id), ["od1", "dly", "verb", "oct"])
+  })
+})
+
 describe("knobs", () => {
   it.effect("dragging up raises the value and sends it; a tap opens the options", () =>
     Effect.gen(function*() {

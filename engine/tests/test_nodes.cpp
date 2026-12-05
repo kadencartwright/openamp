@@ -3,6 +3,7 @@
 #include "nodes/basic_nodes.h"
 #include "nodes/fx_nodes.h"
 #include "nodes/ir_node.h"
+#include "nodes/octave_node.h"
 
 using namespace openamp;
 using namespace openamp::test;
@@ -120,7 +121,7 @@ TEST_CASE("Catalog lists built-in node types with parameters") {
   auto cat = nodeCatalog();
   std::set<std::string> types;
   for (auto& t : cat) types.insert(t["type"].get<std::string>());
-  for (const char* t : {"gate", "gain", "comp", "nam", "ir", "eq", "pan", "delay", "reverb", "ambient", "drive", "chorus"}) CHECK(types.count(t));
+  for (const char* t : {"gate", "gain", "comp", "octave", "nam", "ir", "eq", "pan", "delay", "reverb", "ambient", "drive", "chorus"}) CHECK(types.count(t));
   CHECK_THROWS(createNode("x", "nope", json::object()));
 }
 
@@ -343,4 +344,111 @@ TEST_CASE("Comp: Mix 0 is the dry signal; gain reduction is metered; no allocati
   CHECK(rtalloc::count() == 0);
   CHECK(allFinite(y));
   CHECK(rms(y) > 1e-3);
+}
+
+namespace {
+std::vector<float> runOctave(std::vector<std::pair<const char*, float>> params, const std::vector<float>& x) {
+  OctaveNode o("oct");
+  // Isolate one voice unless the test says otherwise.
+  for (const char* id : {"sub2", "sub1", "dry", "up1", "up2"}) o.setParam(id, 0.f);
+  for (auto [id, v] : params) o.setParam(id, v);
+  o.prepare(48000, 64);
+  return runNode(o, {x})[0];
+}
+std::vector<float> chord(std::initializer_list<double> hz, float amp, double seconds = 1.5) {
+  std::vector<float> x(std::size_t(48000 * seconds), 0.f);
+  for (double f : hz)
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] += amp * float(std::sin(2.0 * M_PI * f * double(i) / 48000.0));
+  return x;
+}
+}  // namespace
+
+TEST_CASE("Octave: each voice puts a note where it belongs, at the note's level") {
+  for (double f : {82.41, 110.0, 196.0, 329.6, 659.3, 1318.5}) {
+    auto x = chord({f}, 0.2f);
+    const double in = toneLevel(x, 24000, 16384, f);
+    for (auto [voice, ratio] : std::initializer_list<std::pair<const char*, double>>{
+             {"sub2", 0.25}, {"sub1", 0.5}, {"up1", 2.0}, {"up2", 4.0}}) {
+      if (f * ratio < 30.0) continue;
+      auto y = runOctave({{voice, 1.f}}, x);
+      CAPTURE(f);
+      CAPTURE(voice);
+      const double want = toneLevel(y, 24000, 16384, f * ratio);
+      const double orig = toneLevel(y, 24000, 16384, f);
+      CHECK(allFinite(y));
+      CHECK(std::fabs(dbOf(want / in)) < 4.0);      // about the played level
+      CHECK(dbOf(orig / want) < -20.0);              // and the played pitch is gone
+    }
+  }
+}
+
+TEST_CASE("Octave: chords stay chords (each note gets its own octave)") {
+  // G3 + B3 + D4: the sub voice should hold all three an octave down, evenly.
+  const std::initializer_list<double> notes = {196.0, 246.9, 293.7};
+  auto x = chord(notes, 0.1f, 2.0);
+  auto y = runOctave({{"sub1", 1.f}}, x);
+  std::vector<double> lv;
+  for (double f : notes) lv.push_back(dbOf(toneLevel(y, 24000, 32768, f / 2) / toneLevel(x, 24000, 32768, f)));
+  for (double l : lv) {
+    CAPTURE(l);
+    CHECK(std::fabs(l) < 5.0);
+  }
+  auto up = runOctave({{"up1", 1.f}}, x);
+  for (double f : notes) {
+    CAPTURE(f);
+    CHECK(std::fabs(dbOf(toneLevel(up, 24000, 32768, f * 2) / toneLevel(x, 24000, 32768, f))) < 5.0);
+  }
+}
+
+TEST_CASE("Octave: dry alone is the input; Attack swells the octaves in; no allocations") {
+  auto x = synthGuitarDI(48000, 1.0);
+  auto dry = runOctave({{"dry", 1.f}}, x);
+  float err = 0;
+  for (std::size_t i = 0; i < x.size(); ++i) err = std::max(err, std::fabs(dry[i] - x[i]));
+  CHECK(err < 1e-6f);
+
+  std::vector<float> note(48000, 0.f);
+  for (std::size_t i = 4800; i < note.size(); ++i) note[i] = 0.2f * float(std::sin(2.0 * M_PI * 220.0 * double(i) / 48000.0));
+  auto fast = runOctave({{"sub1", 1.f}}, note), slow = runOctave({{"sub1", 1.f}, {"attack_ms", 500.f}}, note);
+  const std::size_t early = 4800 + 2400;  // 50 ms into the note
+  CHECK(rms(slow, early, early + 960) < 0.3 * rms(fast, early, early + 960));
+  CHECK(rms(slow, 40000, 48000) > 0.8 * rms(fast, 40000, 48000));
+
+  OctaveNode o("oct");
+  o.setParam("sub2", 0.5f);
+  o.setParam("up2", 0.5f);
+  o.setParam("detune", 0.7f);
+  o.setParam("filter_hz", 3000.f);
+  o.setParam("attack_ms", 300.f);
+  o.prepare(48000, 64);
+  CHECK(o.bandsForTest() > 40);
+  rtalloc::reset();
+  auto y = runNode(o, {synthGuitarDI(48000, 2.0)})[0];
+  CHECK(rtalloc::count() == 0);
+  CHECK(allFinite(y));
+  CHECK(peak(y) < 2.f);
+}
+
+TEST_CASE("Octave: bends and vibrato glide through the bands without clicks") {
+  // A whole-step bend (220 -> 247 Hz over 300 ms) with vibrato on top: the note
+  // crosses several bands, so peaks move; the octaves must stay continuous.
+  std::vector<float> x(48000 * 2);
+  double ph = 0;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const double t = double(i) / 48000.0;
+    const double bend = std::clamp((t - 0.5) / 0.3, 0.0, 1.0);
+    const double f = 220.0 * std::pow(2.0, (2.0 * bend + 0.3 * std::sin(2.0 * M_PI * 5.0 * t)) / 12.0);
+    ph += 2.0 * M_PI * f / 48000.0;
+    x[i] = 0.2f * float(std::sin(ph));
+  }
+  for (std::string voice : {"sub1", "up1", "sub2"}) {
+    CAPTURE(voice);
+    auto y = runOctave({{voice.c_str(), 1.f}}, x);
+    CHECK(allFinite(y));
+    // A phase jump or level step as a partial hands over to the next band
+    // would stand out against the steady note's largest step.
+    const float steady = maxStep(y, 4800, 24000);
+    CHECK(maxStep(y, 24000, 72000) < steady * 1.6f + 1e-3f);
+    CHECK(rms(y, 48000, 96000) > 0.5 * rms(x, 48000, 96000));
+  }
 }

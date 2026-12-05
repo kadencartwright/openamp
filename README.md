@@ -4,7 +4,7 @@
 
 OpenAmp is a live guitar rig host for NixOS. It runs a native C++ real-time
 engine for [Neural Amp Modeler](https://github.com/sdatkinson/NeuralAmpModelerCore)
-models (A1 WaveNet/LSTM and A2 slimmable models), cabinet IRs, a noise gate, a FET compressor, gain, EQ and pan, two
+models (A1 WaveNet/LSTM and A2 slimmable models), cabinet IRs, a noise gate, a FET compressor, a polyphonic octave, gain, EQ and pan, two
 drives, stereo chorus and delay, a hall reverb, an ambient reverb (a port of the
 [Cloud Seed](https://github.com/GhostNoteAudio/CloudSeedCore) algorithm) and LV2 plugins. A localhost touch UI and control service, written
 in Effect-TS (`effect` 4.2 and `effect/ui`), drives the engine.
@@ -189,6 +189,19 @@ State (presets, imported models/IRs, MIDI map, session) lives in
   - **Mix** blends the dry signal back in (parallel compression). A little
     FET colour (2nd harmonic) grows with gain reduction. No added latency.
   - The tile shows the ratio and a gain-reduction meter (amber bar and dB).
+- **Poly octave block** (`octave`, in *+ Add after* under pitch): a POG2-style
+  polyphonic octave generator. Put it before the amps.
+  - Five level sliders: **−2 oct**, **−1 oct**, **Dry**, **+1 oct**, **+2 oct**.
+    Organ: Dry with −1 and +1; 12-string: Dry with a little +1 and Detune.
+  - **Attack** swells the octaves in after each note (1 ms = instant, up to
+    2 s for pads). **Filter** and **Q** are a resonant low-pass on the
+    octaves; **Detune** adds a slowly moving, slightly detuned copy;
+    **Level** sets the output.
+  - Chords work: the input is split into about a band per semitone, and every
+    partial of every note gets its own octave. Bends and vibrato move between
+    bands smoothly. The octaves reach full level 6–12 ms after a note starts
+    (low E included); the dry signal has no added latency.
+  - About 7 % of the audio budget at 128-frame blocks (Ryzen 9 8945HS).
 - **NAM amp block, phase invert:** **Phase invert** flips the block's output
   polarity (a red **Ø** on its tile shows it is on). Use it to line up two amp
   captures in a stereo rig when one model inverts and the other doesn't: if the
@@ -573,7 +586,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (78 test cases / 2,375 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (82 test cases / 2,464 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Signal correctness:**
@@ -585,6 +598,7 @@ Coverage:
     - The delay and the output safety clipper behave as specified.
   - **Deterministic reference render** against `engine/tests/data/ref_fx.wav`.
   - **NAM at other engine rates:** on a 44.1 kHz engine a 48 kHz capture runs at 48 kHz behind the Lanczos resampler (27 samples of latency); its output matches the offline-resampled 48 kHz reference (correlation 0.992, against 0.932 running the model unresampled at 44.1 kHz), and every upstream example model runs allocation-free at 44.1 kHz. At the model's own rate there is no resampler.
+  - **Poly octave:** on notes from low E to E6 each voice (−2, −1, +1, +2) puts the note where it belongs within 4 dB of its level with the played pitch 20 dB down; a G major triad comes out an octave down (and up) with each note within 5 dB; a bend with vibrato across several bands has no clicks in any voice; Dry alone is the input exactly; Attack swells the octaves in; no allocations.
   - **FET compressor:** unity 20 dB under the threshold; 20 dB over takes ~15 dB off at 4:1 and ~19 dB at 20:1; all-buttons gets quieter when pushed harder; a 20 ms attack lets a note's first 2 ms through at over twice the level of the fastest; release lasts longer after 1 s of compression than after 30 ms; Mix 0 is the dry signal exactly; gain reduction is metered; no allocations.
   - **NAM phase invert:** output is exactly the negated normal output, and flipping it mid-note doesn't click.
   - **NAM level calibration:** with Interface level equal to the capture level it is bit-identical to no calibration; 6 dB hotter equals +6 dB of input gain; models without the field are untouched; a pedal capture's output is moved by output level − interface level and skips loudness normalisation.
@@ -594,8 +608,8 @@ Coverage:
   - **Regression tests for the review findings:** graph handoff only at period boundaries, and only for plans that fit; invalid rebuild sizes; rebuild with a vanished asset; rejected graphs leave live parameters alone; NaN/Inf containment; bounded NAM normalisation.
   - **Interfaces:** LV2 hosting (swh plugins). The control socket (commands, errors, 0600 permissions).
   - **Stress:** a free-running audio thread against a control thread. It sweeps every parameter to its min/max, flaps bypass and mute, hot-swaps models and IRs, applies random structural graphs and rebuilds. One run came to ≈ 750k blocks, 51 structural swaps, 226 asset swaps and 13.9k parameter writes, with 0 RT allocations, no NaN/Inf, and |out| ≤ 1.0.
-- **Web** (71 tests):
-  - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter.
+- **Web** (72 tests):
+  - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle.
   - **Capture picker:** reading gear type, maker and calibration (clamped like the engine) from capture metadata; word search and filters; grouping by amp and maker; the IR suggestion for an amp-only capture; loading amp + IR as one `AssignAssets` step, switching a running Cabinet IR off for an amp + cab capture or "No IR", plain loads, favourites; the sheet's search, filters and the "no cab" explanation.
   - **Stage and tuner:** the stage screen's scenes, footswitches and TAP; number keys, A–D only for scenes that exist, T and preset stepping (with wrap-around); the tuner's note, needle and in-tune state (never "−0"), the strip under the top bar and the stage card.
   - **Everything before:** model info (capture level, calibration, what the capture includes), graph operations (including stereo spread on insert), tap tempo (averaging, restart after a pause, clamping), template scenes, tempo kept out of scenes, the TAP button and echo-time readout, config and request guard (loopback default, DNS rebinding, CSRF, origin, token, unknown peer treated as remote), template expansion, PKCE, the TONE3000 token being sent only to tone3000.com over https, and UI update/view stories (happy-dom).
