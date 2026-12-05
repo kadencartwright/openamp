@@ -33,6 +33,7 @@ class NamNode final : public Node {
  private:
   SlotSwapper<Slot> swap_;
   AlignedBuffer scratchIn_, scratchA_, scratchB_, scratchCal_;
+  float outputGain() const noexcept;  // output level with the polarity flip
   Smoothed inGain_, outGain_;
   json info_;
 };

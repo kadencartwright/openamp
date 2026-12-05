@@ -170,7 +170,9 @@ const AmpBadges = (h: H, n: NodeState, item: LibraryItem | null) => {
   const family = typeof info.family === "string" ? info.family : null
   const cap = item ? captureOf(item) : null
   const cal = typeof info.calibration_db === "number" && info.calibration_db !== 0 ? info.calibration_db : null
+  const inverted = (n.params.find((p) => p.id === "invert")?.value ?? 0) >= 0.5
   return h.span.class("badges").children(
+    inverted && h.span.class("badge r").attr("title", "Phase inverted").children("Ø"),
     family && h.span.class("badge").children(family.startsWith("A2") ? "A2" : family.split(" ")[0]!),
     cap && cap.gear !== "unknown" && h.span.class(`badge ${cap.gear === "amp" ? "b" : "g"}`).children(GEAR_LABEL[cap.gear].toUpperCase()),
     cal !== null && h.span.class("badge y").children(signedDb(cal).replace(".0 dB", " dB"))

@@ -62,6 +62,7 @@ a { color: #8cc8ff; }
 .badge.g { background: #1d3b2a; color: #8fe3a8; }
 .badge.b { background: #1d2c45; color: #9cc3ff; }
 .badge.y { background: #3b301a; color: #ffd27a; }
+.badge.r { background: #45201d; color: #ff9c8f; }
 
 /* ---- top bar */
 .topbar {

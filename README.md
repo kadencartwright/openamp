@@ -173,6 +173,11 @@ State (presets, imported models/IRs, MIDI map, session) lives in
   - Import `.nam` models and `.wav` IRs, either by upload or from a path on the laptop.
   - Assign them to blocks and delete them.
   - **TONE3000:** "Browse & select a tone" opens TONE3000's own picker (OAuth PKCE). The chosen tone's models are downloaded with title/creator/license attribution. This needs your own client id (`services.openamp.tone3000.clientIdFile`); the repo contains no credentials.
+- **NAM amp block, phase invert:** **Phase invert** flips the block's output
+  polarity (a red **Ø** on its tile shows it is on). Use it to line up two amp
+  captures in a stereo rig when one model inverts and the other doesn't: if the
+  two sides sound thin or hollow summed to mono, flip one. The flip ramps through
+  zero over 20 ms, so it can be toggled while playing.
 - **NAM amp block, level calibration:** many captures record the level they
   were made at (`input_level_dbu`: the analogue level that was 0 dBFS at the
   amp's input). With **Calibrate** on (the default), the block adds
@@ -552,7 +557,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (73 test cases / 2,356 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (74 test cases / 2,359 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Signal correctness:**
@@ -564,6 +569,7 @@ Coverage:
     - The delay and the output safety clipper behave as specified.
   - **Deterministic reference render** against `engine/tests/data/ref_fx.wav`.
   - **NAM at other engine rates:** on a 44.1 kHz engine a 48 kHz capture runs at 48 kHz behind the Lanczos resampler (27 samples of latency); its output matches the offline-resampled 48 kHz reference (correlation 0.992, against 0.932 running the model unresampled at 44.1 kHz), and every upstream example model runs allocation-free at 44.1 kHz. At the model's own rate there is no resampler.
+  - **NAM phase invert:** output is exactly the negated normal output, and flipping it mid-note doesn't click.
   - **NAM level calibration:** with Interface level equal to the capture level it is bit-identical to no calibration; 6 dB hotter equals +6 dB of input gain; models without the field are untouched; a pedal capture's output is moved by output level − interface level and skips loudness normalisation.
   - **Ambient reverb:** measured RT60 within 5% of Decay (2 s and 6 s), uncorrelated L/R tails (correlation 0.003), high diffusion lowers the attack's crest factor from 20 to 5.7, Low end changes the 100 Hz decay by 32 dB at 2 s, wet level within 4 dB from 1 s to 30 s decay, mix 0 is bit-transparent, identical output at buffer sizes 32 and 256, one connected input feeds both sides, and jumping every control to its extremes while playing stays finite and click-free. It is also in the stress chain.
   - **Tuner:** open-string pitches from low B (61.7 Hz) to E5 at 44.1, 48 and 96 kHz, each with a weak fundamental (the usual octave-error trap), read to within 0.5 cent; a stiff string with sharp upper partials stays within 4 cents. Silence and loud noise give no note. Note names and cents (A4 = 440 Hz). A first frame alone, or a stray frame (octave slip, dropout), never reaches the display; a new note shows one frame later. The input tap keeps the newest samples in order across wrap-around and ignores audio from before the tuner went on. In the engine, tuner mode reports A2 −12 cents for a note tuned 12 cents flat, mutes the output without touching the user's mute, allocates nothing on the audio thread, and is audible again once off; at 96 kHz it reads low E +7 cents from the decimated copy.

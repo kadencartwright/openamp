@@ -85,7 +85,10 @@ NamNode::NamNode(std::string id)
             ParamDesc::cont("output_db", "Output", "dB", -40.f, 24.f, 0.f),
             ParamDesc::toggle("normalize", "Normalize", true),
             ParamDesc::toggle("calibrate", "Calibrate", true),
-            ParamDesc::cont("interface_dbu", "Interface level", "dBu", -10.f, 30.f, kDefaultInterfaceDbu)}) {}
+            ParamDesc::cont("interface_dbu", "Interface level", "dBu", -10.f, 30.f, kDefaultInterfaceDbu),
+            // Polarity flip of the block's output, for lining up two captures
+            // (e.g. one per side of a stereo rig) whose amps invert differently.
+            ParamDesc::toggle("invert", "Phase invert", false)}) {}
 
 // Input calibration: the engine's input is in the interface's scale (0 dBFS =
 // Interface level dBu); the model expects its capture scale (0 dBFS = the
@@ -101,6 +104,8 @@ static float calOutDb(const NamNode::Slot& s, float iface) {
 
 NamNode::~NamNode() = default;
 
+float NamNode::outputGain() const noexcept { return dbToGain(param(1)) * (param(5) >= 0.5f ? -1.f : 1.f); }
+
 void NamNode::prepare(double sr, int maxBlock) {
   Node::prepare(sr, maxBlock);
   scratchIn_.resize(maxBlock);
@@ -108,7 +113,7 @@ void NamNode::prepare(double sr, int maxBlock) {
   scratchB_.resize(maxBlock);
   scratchCal_.resize(maxBlock);
   inGain_.prepare(sr, 20.f, dbToGain(param(0)));
-  outGain_.prepare(sr, 20.f, dbToGain(param(1)));
+  outGain_.prepare(sr, 20.f, outputGain());
 }
 
 void NamNode::loadAsset(const json& asset) {
@@ -196,7 +201,8 @@ json NamNode::info() const {
 void NamNode::process(const float* const* in, float* const* out, int n) noexcept {
   swap_.beginBlock(int(sampleRate_ * 0.03));  // 30 ms model crossfade
   inGain_.setTarget(dbToGain(param(0)));
-  outGain_.setTarget(dbToGain(param(1)));
+  // A polarity flip ramps through zero with the output gain: no click.
+  outGain_.setTarget(outputGain());
   const bool normalize = param(2) >= 0.5f;
   const bool calibrate = param(3) >= 0.5f;
   const float iface = param(4);

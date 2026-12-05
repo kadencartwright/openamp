@@ -82,6 +82,37 @@ TEST_CASE("Model hot-swap crossfades without a click") {
   CHECK(n.info()["path"] == model("lstm.nam"));
 }
 
+TEST_CASE("Phase invert flips the amp's output polarity, and toggling it doesn't click") {
+  auto make = [](bool invert) {
+    auto n = std::make_unique<NamNode>("amp");
+    n->setParam("invert", invert ? 1.f : 0.f);
+    n->prepare(48000, 64);
+    n->loadAsset(json{{"path", model("wavenet.nam")}});
+    return n;
+  };
+  auto x = synthGuitarDI(48000, 0.5);
+  auto a = make(false), b = make(true);
+  auto ya = runNode(*a, {x}), yb = runNode(*b, {x});
+  float err = 0;
+  for (std::size_t i = 0; i < ya[0].size(); ++i) err = std::max(err, std::fabs(ya[0][i] + yb[0][i]));
+  CHECK(rms(ya[0]) > 1e-4);
+  CHECK(err < 1e-6f);
+
+  // Flipped mid-note: ramps through zero over 20 ms instead of jumping.
+  auto c = make(false);
+  auto s = synthSine(48000, 1.0, 220, 0.2f);
+  std::vector<float> y(s.size());
+  for (std::size_t p = 0; p + 64 <= s.size(); p += 64) {
+    if (p == 64 * 300) c->setParam("invert", 1.f);
+    const float* ip = s.data() + p;
+    float* op = y.data() + p;
+    RtScope rt;
+    c->process(&ip, &op, 64);
+  }
+  const float steady = std::max(maxStep(y, 64 * 100, 64 * 290), maxStep(y, 64 * 400, 64 * 700));
+  CHECK(maxStep(y, 64 * 295, 64 * 340) < steady * 1.5f + 1e-3f);
+}
+
 TEST_CASE("Invalid model files are rejected with a clear error") {
   NamNode n("amp");
   n.prepare(48000, 64);
