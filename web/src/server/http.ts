@@ -276,9 +276,27 @@ export const routes = (guard: Guard) => {
   return Layer.mergeAll(State, RpcRoute, Upload, Ws, Callback, Login, Health, SecurityMiddleware)
 }
 
+// The page itself is always sent fresh (no-store, no validator). The static
+// server's ETag is size + mtime, and every file in the Nix store has mtime 1,
+// so a rebuilt index.html of the same length looked unchanged: browsers kept
+// the old page, which asks for the old build's (now missing) scripts and
+// renders blank. The scripts and styles it loads are content-hashed, so the
+// static server's revalidation is right for them.
+const indexPage = (dir: string) =>
+  Effect.sync(() =>
+    HttpServerResponse.text(fs.readFileSync(`${dir}/index.html`, "utf8"), {
+      contentType: "text/html; charset=utf-8",
+      headers: { "cache-control": "no-store" }
+    })
+  )
+
 export const staticUi = (dir: string) =>
   fs.existsSync(dir)
-    ? HttpStaticServer.layer({ root: dir, spa: true, cacheControl: "no-cache" })
+    ? Layer.mergeAll(
+      HttpRouter.add("GET", "/", indexPage(dir)),
+      HttpRouter.add("GET", "/index.html", indexPage(dir)),
+      HttpStaticServer.layer({ root: dir, spa: true, cacheControl: "no-cache" })
+    )
     : HttpRouter.add(
       "GET",
       "/",

@@ -1,7 +1,9 @@
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { describe, expect, it } from "vitest"
 import { Config, parseArgs, type ServerConfig } from "../src/server/config.ts"
-import { makeGuard } from "../src/server/http.ts"
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
+import { HttpRouter } from "effect/http"
+import { makeGuard, staticUi } from "../src/server/http.ts"
 import { resolveTemplate, Rig, type RigShape, templateScenes } from "../src/server/rig.ts"
 import { makeTone3000, pkcePair } from "../src/server/tone3000.ts"
 import { createHash } from "node:crypto"
@@ -168,5 +170,35 @@ describe("template scenes", () => {
   it("ignores missing or malformed scenes", () => {
     expect(templateScenes({ nodes: [], edges: [] })).toBeNull()
     expect(templateScenes({ meta: { scenes: [{ nope: 1 }] }, nodes: [], edges: [] })).toBeNull()
+  })
+})
+
+describe("serving the UI", () => {
+  it("always sends the page fresh, even when a rebuild left its size and date unchanged", async () => {
+    // Nix store files all have mtime 1, and a rebuilt index.html is often the
+    // same length: a size + mtime ETag then matched the old page, the browser
+    // kept it, and it asked for the old build's scripts (blank screen).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-ui-"))
+    fs.mkdirSync(path.join(dir, "assets"))
+    fs.writeFileSync(path.join(dir, "index.html"), `<script src="/assets/index-NEWHASH1.js"></script>`)
+    fs.writeFileSync(path.join(dir, "assets", "index-NEWHASH1.js"), "console.log(1)")
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      staticUi(dir).pipe(Layer.provide(NodeHttpServer.layerHttpServices)),
+      { disableLogger: true }
+    )
+    try {
+      const first = await handler(new Request("http://localhost/"))
+      expect(first.status).toBe(200)
+      expect(first.headers.get("cache-control")).toBe("no-store")
+      expect(first.headers.get("etag")).toBeNull()
+      const again = await handler(new Request("http://localhost/", { headers: { "if-none-match": "\"289-3e8\"" } }))
+      expect(again.status).toBe(200)
+      expect(await again.text()).toContain("index-NEWHASH1.js")
+      const asset = await handler(new Request("http://localhost/assets/index-NEWHASH1.js"))
+      expect(asset.status).toBe(200)
+    } finally {
+      await dispose()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
