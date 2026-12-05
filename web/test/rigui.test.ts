@@ -9,6 +9,7 @@ import { AppMessage, AppNoDeps } from "../src/ui/App.ts"
 import { pickPlan } from "../src/ui/picker.ts"
 import {
   calibrationDb,
+  captureMake,
   captureOf,
   filterItems,
   groupItems,
@@ -158,6 +159,16 @@ describe("rig helpers", () => {
     assert.strictEqual(calibrationDb(c, 12.5), 6)
     assert.strictEqual(calibrationDb({ ...c, levelDbu: -30 }, 12.5), 24) // clamped like the engine
     assert.isNull(calibrationDb(captureOf(library[3]!), 12.5))
+  })
+
+  it("trusts a capture's make only when it matches the file (not the mic someone typed in)", () => {
+    assert.strictEqual(captureMake("94 Match C30 A 3 MV30", "Matchless C-30", "matchless"), "Matchless C-30")
+    assert.strictEqual(captureMake("AC30-6 TB Nrm 3 DI", "VOX AC30", "vox"), "VOX AC30")
+    assert.strictEqual(captureMake("TF 66 PRINCETON 1 - Top Boost", "Fender Princeton Reverb 1966", "1x10"), "Fender Princeton Reverb 1966")
+    assert.strictEqual(captureMake("Match SPR-C 120 3 ES412", "Matchless Superchief 120", "boutique"), "Matchless Superchief 120")
+    assert.strictEqual(captureMake("TF AC30 G12M 5 - NORMAL", "Shure 545", "ac30"), "AC30") // the mic, not the amp
+    assert.strictEqual(captureMake("mystery", "Shure 545", null), null)
+    assert.strictEqual(captureMake("Kilt X DRV", null, "jhs"), null)
   })
 
   it("filters by words and by kind, and groups by gear", () => {

@@ -177,6 +177,12 @@ const AmpBadges = (h: H, n: NodeState, item: LibraryItem | null) => {
   )
 }
 
+// The block's own label ("Amp L"), else its id.
+const blockLabel = (n: NodeState) => {
+  const label = (n.ui as { label?: unknown } | undefined)?.label
+  return typeof label === "string" && label.trim() ? label.trim() : n.id
+}
+
 const PedalTile = (h: H, n: NodeState, rig: RigState, t: Telemetry | null, selected: boolean) => {
   const color = typeColor(n.type)
   const title = nodeTitle(n, rig.catalog)
@@ -190,7 +196,7 @@ const PedalTile = (h: H, n: NodeState, rig: RigState, t: Telemetry | null, selec
       h.button.class("ped-main").attr("aria-label", `${title} ${n.id}`).on("click", select).children(
         h.span.class("led"),
         h.span.class("ped-name").children(item ? captureOf(item).make ?? blockName(n, rig.catalog) : blockName(n, rig.catalog)),
-        h.span.class("ped-sub").children(`${n.id} · NAM`),
+        h.span.class("ped-sub").children(`${blockLabel(n)} · NAM`),
         h.span.class("grill"),
         h.span.class(`ped-capture${name ? "" : " empty"}`).children(name ?? "no capture — tap to choose"),
         AmpBadges(h, n, item),
@@ -200,14 +206,17 @@ const PedalTile = (h: H, n: NodeState, rig: RigState, t: Telemetry | null, selec
     )
   }
   if (n.type === "ir" && (n.bypass || !assetPath(n))) {
-    const amp = rig.graph?.nodes.find((x) => x.type === "nam")
+    // The amp feeding this cab (each side of a dual-amp rig has its own).
+    const g = rig.graph
+    const feeder = g?.edges.find((e) => e.to.split(":")[0] === n.id)?.from.split(":")[0]
+    const amp = g?.nodes.find((x) => x.id === feeder && x.type === "nam") ?? g?.nodes.find((x) => x.type === "nam")
     const item = amp ? libraryItemOf(amp, rig.library) : null
     const gear = item ? captureOf(item).gear : "unknown"
     const inAmp = gear === "amp_cab" || gear === "pedal_amp"
     return h.div.key(n.id).class(`${cls} slot`).attr("style", `--c:${color}`).children(
       h.button.class("ped-main").attr("aria-label", `${title} ${n.id}`).on("click", select).children(
         h.span.class("ped-name").children(blockName(n, rig.catalog)),
-        h.span.class("ped-sub").children(n.id),
+        h.span.class("ped-sub").children("cab IR"),
         h.span.class("slot-note").children(
           inAmp && n.bypass ? "In the amp capture." : assetPath(n) ? "Off." : "No IR loaded.",
           h.br,

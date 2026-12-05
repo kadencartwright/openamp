@@ -213,12 +213,29 @@ export interface Capture {
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null)
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null)
 
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
+
+// The gear a capture is of. Capture metadata is hand-typed and sometimes names
+// the wrong thing (e.g. the mic: "Shure 545" on an AC30 capture), so the make
+// is trusted only if it shares a word with the file name or tone tag; else the
+// tone tag stands in when the name contains it (AC30), else nothing.
+export const captureMake = (name: string, make: string | null, tone: string | null): string | null => {
+  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
+  if (make) {
+    const m = squash(make)
+    if (words.some((w) => m.includes(w)) || (tone !== null && squash(tone).length >= 3 && m.includes(squash(tone))))
+      return make
+  }
+  if (tone && squash(tone).length >= 3 && squash(name).includes(squash(tone))) return tone.toUpperCase()
+  return null
+}
+
 export const captureOf = (item: LibraryItem): Capture => {
   const info = (item.info ?? {}) as Record<string, unknown>
   const meta = (info.metadata ?? {}) as Record<string, unknown>
   const g = str(meta.gear_type)
   return {
-    make: str(meta.gear_make) ?? str(meta.gear_model),
+    make: captureMake(item.name, str(meta.gear_make) ?? str(meta.gear_model), str(meta.tone_type)),
     modeledBy: str(meta.modeled_by),
     gear: g === "amp_cab" || g === "amp" || g === "pedal" || g === "pedal_amp" ? g : "unknown",
     tone: str(meta.tone_type),
