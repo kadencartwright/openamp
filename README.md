@@ -9,6 +9,11 @@ drives, stereo chorus and delay, a hall reverb, an ambient reverb (a port of the
 [Cloud Seed](https://github.com/GhostNoteAudio/CloudSeedCore) algorithm) and LV2 plugins. A localhost touch UI and control service, written
 in Effect-TS (`effect` 4.2 and `effect/ui`), drives the engine.
 
+A **Guitar / Keys** toggle in the top bar switches it into a keys rig: a MIDI
+keyboard plays instrument blocks (a built-in pad synth, and LV2 pianos,
+electric piano, synths and a tonewheel organ) through the same effects. See
+[Keys mode](#keys-mode-sunday-pw-keys).
+
 The primary target is a ThinkPad Z16 Gen 2 (Ryzen 9 PRO 7940HS, touch screen)
 with a Focusrite Scarlett 2i2 (3rd gen). Guitar goes into input 1, and the
 processed stereo rig comes out of line outs 1/2. The 2i2's headphone jack
@@ -18,6 +23,7 @@ mirrors those outputs, and hardware Direct Monitor should be off.
 - [Install on the laptop (NixOS module)](#install-on-the-laptop-nixos-module)
 - [Using it](#using-it)
 - [Worship pedalboard](#worship-pedalboard)
+- [Keys mode (Sunday P&W Keys)](#keys-mode-sunday-pw-keys)
 - [Scarlett 2i2 routing, ports and Direct Monitor](#scarlett-2i2-routing-ports-and-direct-monitor)
 - [Latency and PipeWire tuning](#latency-and-pipewire-tuning)
 - [Module options](#module-options)
@@ -96,7 +102,8 @@ input only sees committed files.
      scarlett.directMonitorOff = false;      # true = try to switch it off via ALSA mixer at login
      realtime.enable = true;                 # rtkit + @audio rtprio/memlock limits
      realtime.specialisation = false;        # optional "openamp-live" boot entry (see below)
-     # engine.connectMidi = [ "~.*FCB1010.*" ];   # foot controller
+     # engine.connectMidi = [ "@hardware" ];      # every USB MIDI keyboard/controller (default)
+     # engine.lv2Plugins = with pkgs; [ mda_lv2 setbfree ];  # keys-mode instruments (default)
      # engine.march = "x86-64-v3";                # local rebuild with AVX2/FMA
    };
    ```
@@ -358,6 +365,72 @@ quiet run of the hall board peaked at 12.1%. You could swap both drives for NAM
 pedal captures and still stay well inside the 40% headroom target; check it on
 the laptop with `openamp-soak`.
 
+## Keys mode (Sunday P&W Keys)
+
+Tap **Keys** in the top bar. The first time, OpenAmp creates the **Sunday P&W
+Keys** preset from its template (`engine/graphs/keys-worship.json`) and saves
+it, so it is in the Presets list from then on. Tap **Guitar** to go back: the
+guitar rig comes back exactly as you left it (unsaved tweaks included), and so
+does the keys rig the next time. Each mode has its own presets: the preset
+list, the ‹ › arrows and "New from template" only show the current mode's. The
+tuner button is hidden in keys mode.
+
+Plug a USB MIDI keyboard in and play. With the default
+`engine.connectMidi = [ "@hardware" ]`, every physical MIDI source (keyboard,
+foot controller) is connected to the engine as it is plugged in, except ALSA's
+"Midi Through". The sustain pedal (CC 64), an expression pedal (CC 11) and the
+mod wheel (CC 1) work on the built-in pad; the LV2 instruments get the whole
+MIDI stream and do what they do with it.
+
+The Sunday P&W Keys rig: four instruments, mixed into one stereo chain.
+
+| block | what | default |
+|---|---|---|
+| Piano | mda Piano (LV2), preset "Concert Piano" | on |
+| Rhodes | mda ePiano (LV2) | off |
+| Pad | OpenAmp's own pad synth: five detuned saws per voice, a sub and an "air" octave, two-stage filter that drifts, slow swell, long release, 16 voices | on, under the piano |
+| Organ | setBfree tonewheel organ (LV2) | off |
+
+Then EQ (40 Hz low cut), chorus (for the Rhodes), a dotted-eighth delay with
+tap tempo, and the ambient reverb. The four scenes:
+
+| scene | sound |
+|---|---|
+| PNO | piano with the pad 8 dB under it, short ambience |
+| PAD | the pad alone at full level, slower swell, 10 s reverb, more delay |
+| RHD | Rhodes with chorus and a little pad |
+| ORG | organ with a little pad, no delay |
+
+The levels were balanced in the engine test: a C major chord at velocity 100
+comes out at −21 to −22 dBFS RMS on each instrument (the piano's attack peaks
+at −4 dBFS).
+
+Every instrument block has **Level**, **MIDI channel** (omni or 1–16),
+**Lowest key** / **Highest key** and **Transpose** (±48 semitones). Use them
+for splits (pad on the left hand, piano on the right: set the pad's Highest
+key to B3 and the piano's Lowest key to C4) or layers on different channels.
+The LV2 instruments also have a **Preset** list with the presets their plugin
+ships (mda Piano 8, mda ePiano 5, mda JX10 53, including "Very Soft Pad",
+"Synth Strings" and "Leslie Organ"). Choosing a preset loads its values, and
+the scene keeps them. A note that is held when you switch its block off rings
+out over its release instead of being cut.
+
+**+ Add instrument** (under the board in keys mode, or **+ Add after** in any
+block's editor) lists the pad and the LV2 instruments the engine can load. A
+new instrument joins the others and feeds the same chain. The engine finds
+LV2 plugins from `engine.lv2Plugins` (default `mda_lv2` and `setbfree`,
+both in nixpkgs), `~/.lv2` and the system and user profiles.
+
+**Footswitches in keys mode.** Scenes, block switches and tap tempo map in
+the MIDI tab as for guitar. A mapping on a **note** message also fires when
+you play that note on the keyboard, so map footswitches to CC or program
+change messages (or give the controller its own MIDI channel).
+
+**Better piano.** mda Piano is a small sampled piano: fine in a mix, plain on
+its own. A large multi-sampled grand (for example the free Salamander Grand
+Piano, CC-BY) needs an SFZ player plugin; the nixpkgs sfizz build ships no LV2
+plugin, so that is not wired up yet.
+
 ## Ambient reverb (Cloud Seed)
 
 The **Ambient reverb** block (`ambient`) is for huge, soft, modulated tails:
@@ -516,7 +589,8 @@ All options are under `services.openamp`. Defaults are shown.
 | `engine.jackClientName` | `"openamp"` | JACK client name |
 | `engine.connectInputs` | Scarlett input regex | default sources per engine input (the last-used routing wins); `~` prefix = regex, `\|` joins several |
 | `engine.connectOutputs` | Scarlett line outs 1/2 | default destinations per engine output (the last-used routing wins) |
-| `engine.connectMidi` | `[]` | MIDI sources (foot controllers) for `midi_in` |
+| `engine.connectMidi` | `[ "@hardware" ]` | MIDI sources (keyboards, foot controllers) for `midi_in`. Unlike audio, MIDI sources add up: every port the specs match, plus the ones you connected last time. `~regex` = every matching port; `@hardware` = every physical MIDI source except "Midi Through"; `[]` = only what you connect yourself |
+| `engine.lv2Plugins` | `with pkgs; [ mda_lv2 setbfree ]` | LV2 plugin packages the engine can host (keys-mode instruments); `~/.lv2` and the profiles are searched too |
 | `engine.march` | `null` | build the engine with `-march=…` (e.g. `x86-64-v3`, `x86-64-v4`; local rebuild) |
 | `engine.extraArgs` | `[]` | extra `openamp-engine` flags |
 | `control.listen` | `"127.0.0.1"` | bind address; non-loopback requires `remoteAccess` + `tokenFile` (assertion) |
@@ -622,7 +696,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (94 test cases / 2,543 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (102 test cases / 2,621 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Remembered routing:** a never-routed port keeps its default; re-routing replaces the memory (also while the old device is unplugged); an unplugged device is kept, also beside a mirror; a deliberate disconnect is remembered, down to "nothing"; the file round-trips, and messy or broken files are cleaned up or ignored.
@@ -644,9 +718,11 @@ Coverage:
   - **Tuner:** open-string pitches from low B (61.7 Hz) to E5 at 44.1, 48 and 96 kHz, each with a weak fundamental (the usual octave-error trap), read to within 0.5 cent; a stiff string with sharp upper partials stays within 4 cents. Silence and loud noise give no note. Note names and cents (A4 = 440 Hz). A first frame alone, or a stray frame (octave slip, dropout), never reaches the display; a new note shows one frame later. The input tap keeps the newest samples in order across wrap-around and ignores audio from before the tuner went on. In the engine, tuner mode reports A2 −12 cents for a note tuned 12 cents flat, mutes the output without touching the user's mute, allocates nothing on the audio thread, and is audible again once off; at 96 kHz it reads low E +7 cents from the decimated copy.
   - **Pedal blocks:** Drive is level-compensated on a guitar signal, gains harmonics with drive, crunch is asymmetric (even harmonics), mid boost tilts toward the mids, and aliases sit about 40 dB below the signal. Chorus at mix 0 is transparent and makes a mono input stereo. Delay sync puts a dotted eighth at 100 BPM exactly at 450 ms. Every template in `engine/graphs` builds with real assets and plays finite audio within ±1.0 with all blocks on.
   - **Regression tests for the review findings:** graph handoff only at period boundaries, and only for plans that fit; invalid rebuild sizes; rebuild with a vanished asset; rejected graphs leave live parameters alone; NaN/Inf containment; bounded NAM normalisation.
-  - **Interfaces:** LV2 hosting (swh plugins). The control socket (commands, errors, 0600 permissions).
+  - **Keys:** MIDI reaches instruments sample-accurately (a note at frame 200 of a 256-frame period with 64-frame blocks starts exactly there); switching an instrument off while a key is down rings the note out over its release with no step, then silence, and nothing hangs when it comes back. The MIDI zone keeps a note-off with its note when Transpose changes in between, filters channel and key range, and its all-notes-off ends what is held, then sustain and notes on every channel. The pad plays the note it is given (a semitone away is 25 dB down), chords, Transpose; Swell, Release, the sustain pedal and expression (level ∝ value²) do what they say; 20 notes on 16 voices steal without clicks; stereo; no allocations. The LV2 host: mda ePiano plays middle C from MIDI, presets load by name and through the Preset choice, Transpose and the key range apply; setBfree's organ starts through the LV2 worker and plays; no allocations. The Sunday P&W Keys template plays each instrument from MIDI with no allocations, peaks under −3 dBFS and every instrument within 6 dB of the others.
+  - **Interfaces:** LV2 hosting (swh plugins; mda and setBfree instruments). The control socket (commands, errors, 0600 permissions).
   - **Stress:** a free-running audio thread against a control thread. It sweeps every parameter to its min/max, flaps bypass and mute, hot-swaps models and IRs, applies random structural graphs and rebuilds. One run came to ≈ 750k blocks, 51 structural swaps, 226 asset swaps and 13.9k parameter writes, with 0 RT allocations, no NaN/Inf, and |out| ≤ 1.0.
-- **Web** (76 tests):
+- **Web** (82 tests):
+  - **Keys mode:** adding an instrument alongside the others (a mono one feeds both sides; the first one in a guitar rig goes where the input feeds); which mode a rig is for; note names (C4 = 60) and ±semitones; an instrument tile shows its preset ("Concert" on the Piano block) or its key range; the toggle sends `SetMode`; the preset arrows only step through the current mode's presets; no tuner button in keys mode; "+ Add instrument" lists the pad and the LV2 instruments; long choice lists (the 53 JX10 presets, the 17 MIDI channels) are drop-down lists.
   - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle; the tape echo's tile (echo time, heads or note value), its echo graph with several heads, tap tempo finding it and its tempo kept out of scenes, Repeats past 100 % shown as a percentage.
   - **Capture picker:** reading gear type, maker and calibration (clamped like the engine) from capture metadata; word search and filters; grouping by amp and maker; the IR suggestion for an amp-only capture; loading amp + IR as one `AssignAssets` step, switching a running Cabinet IR off for an amp + cab capture or "No IR", plain loads, favourites; the sheet's search, filters and the "no cab" explanation.
   - **Stage and tuner:** the stage screen's scenes, footswitches and TAP; number keys, A–D only for scenes that exist, T and preset stepping (with wrap-around); the tuner's note, needle and in-tune state (never "−0"), the strip under the top bar and the stage card.
@@ -657,6 +733,7 @@ Coverage:
   - A chain edit and a parameter change through the UI API.
   - `AssignAssets` (the picker's one-step load) applies its switches and writes them into every scene (a scene change doesn't undo them), and rejects the whole request, changing nothing, if a block or library item is unknown (an engine failure part-way restores the files already swapped); `SetFavourite` refuses a missing item.
   - MIDI note → scene, with the MIDI source hot-plugged.
+  - Keys mode: the toggle creates and saves Sunday P&W Keys; the hot-plugged MIDI source plays the piano (mda) and, in the ORG scene, the organ (setBfree, through the LV2 worker) through JACK with no allocations; Guitar brings back the guitar rig with its inserted block.
   - `jack_bufsize` 64→32 triggers an automatic rebuild, then 128 is served by sub-blocking.
   - `rt_allocations` stays 0.
   - The engine is killed and restarted, and the session (with the inserted block) is restored.
@@ -748,7 +825,8 @@ These cannot run without the laptop and the 2i2. Run them after installing.
    engine exits with code 3 and systemd restarts it.
 5. **Touch screen and MIDI foot controller.**
    - Operate the UI with fingers only, in fullscreen.
-   - Map a footswitch with MIDI Learn, after setting `engine.connectMidi` to its port regex (`pw-jack jack_lsp -t | grep -B1 midi`).
+   - Map a footswitch with MIDI Learn. It is connected automatically (`@hardware`); `pw-jack jack_lsp -t | grep -B1 midi` lists the MIDI ports.
+   - Keys mode: plug in a USB keyboard, tap **Keys**, play. Check the sustain pedal on the pad, then each scene; switch a block off while holding a chord (it should ring out). Note the DSP load with the organ scene and the reverb tail.
 6. **Block-size switching on hardware.** Use the I/O tab (32/64/128) or
    `pw-metadata … clock.force-quantum`. The engine must keep playing after a
    short fade.
@@ -832,7 +910,7 @@ The reviewer also checked these and found them sound:
 - **TONE3000** import is implemented against their documented OAuth/PKCE API, with unit-tested PKCE and state handling. It has not run end to end, because that needs a client id registered by you; none is in the repo.
 - **Direct Monitor automation** depends on the scarlett2 mixer driver's control names (kernel/firmware). The front-panel button always works.
 - **Pro Audio profile switching** through the WirePlumber rule is untested on the device.
-- **LV2:** plugins with their own GUIs are not shown, only their control ports as sliders. Plugins that need features OpenAmp doesn't provide (worker, state paths, …) are rejected with a message.
+- **LV2:** plugins with their own GUIs are not shown, only their control ports as knobs. Plugins that need features OpenAmp doesn't provide (state paths, CV ports, …) are rejected with a message; the worker extension is supported. Plugin presets are control-port values only (no plugin state), so synths that keep their sound in state (Surge XT, Vitalium) can't load their patches.
 - **The safety clipper can be set to `off`** in the Output block. Then nothing limits the level: digital overs clip in the converter, and the meters show it.
 - **Remote access is plain HTTP** with a shared token. Use it on a trusted LAN or behind a TLS proxy.
 - **Every loopback connection is trusted.** That includes other local users and a local reverse proxy. Behind a proxy on the same machine (Tailscale serve, caddy), every client looks local, so don't put one in front without its own authentication.

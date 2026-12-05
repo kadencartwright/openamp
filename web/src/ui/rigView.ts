@@ -14,6 +14,8 @@ import {
   knobArc,
   knobPointer,
   liveScenes,
+  modePresets,
+  nodeColor,
   paramValue,
   sceneColor,
   sceneVarying,
@@ -76,21 +78,38 @@ export const TapButton = (h: H, n: NodeState, cls: string) => {
     )
 }
 
+// Guitar or keys: each has its own presets; the other mode's rig is kept.
+const ModeToggle = (h: H, rig: RigState | null) => {
+  const mode = rig?.preset.mode ?? "guitar"
+  return h.div.class("mode-toggle segmented").attr("role", "group").attr("aria-label", "Mode").children(
+    (["guitar", "keys"] as const).map((m) =>
+      h.button.key(m).class(mode === m ? "active" : "")
+        .attr("aria-pressed", ab(mode === m))
+        .disabled(!rig?.engine.connected)
+        .on("click", M.PressedMode({ mode: m }))
+        .children(m === "guitar" ? "Guitar" : "Keys")
+    )
+  )
+}
+
 export const TopBar = (h: H, rig: RigState | null, t: Telemetry | null, connected: boolean, stage: boolean) => {
   const muted = t?.muted ?? false
   const tapNode = tapNodeOf(rig)
   const scenes = rig?.preset.scenes ?? []
-  const idx = rig ? rig.presets.findIndex((p) => p.id === rig.preset.id) : -1
+  const list = rig ? modePresets(rig) : []
+  const keys = rig?.preset.mode === "keys"
+  const idx = rig ? list.findIndex((p) => p.id === rig.preset.id) : -1
   const subtitle = !rig
     ? ""
     : stage
     ? "STAGE MODE · LOCKED"
     : idx >= 0
-    ? `PRESET ${idx + 1} OF ${rig.presets.length}`
+    ? `PRESET ${idx + 1} OF ${list.length}`
     : "NOT SAVED YET"
   return h.header.class(`topbar${stage ? " stage-top" : ""}`).children(
+    !stage && ModeToggle(h, rig),
     h.div.class("preset-box").children(
-      h.button.class("arrow").attr("aria-label", "Previous preset").disabled(!rig || rig.presets.length === 0)
+      h.button.class("arrow").attr("aria-label", "Previous preset").disabled(!rig || list.length === 0)
         .on("click", M.PressedPresetStep({ delta: -1 })).children("‹"),
       h.button.class("preset-button").attr("aria-label", "Presets").on("click", M.OpenedSheet({ sheet: "presets" })).children(
         h.span.class("preset-name").children(
@@ -99,7 +118,7 @@ export const TopBar = (h: H, rig: RigState | null, t: Telemetry | null, connecte
         ),
         h.span.class("preset-sub").children(subtitle)
       ),
-      h.button.class("arrow").attr("aria-label", "Next preset").disabled(!rig || rig.presets.length === 0)
+      h.button.class("arrow").attr("aria-label", "Next preset").disabled(!rig || list.length === 0)
         .on("click", M.PressedPresetStep({ delta: 1 })).children("›")
     ),
     !stage &&
@@ -117,7 +136,7 @@ export const TopBar = (h: H, rig: RigState | null, t: Telemetry | null, connecte
     !stage && tapNode && TapButton(h, tapNode, "topbar-tap"),
     StatusPills(h, t, connected, rig),
     !stage && h.button.class("save").disabled(!rig).on("click", M.OpenedSheet({ sheet: "save" })).children("Save"),
-    !stage && h.button.class(`tune${t?.tuner ? " active" : ""}`).attr("aria-pressed", ab(!!t?.tuner)).attr("aria-label", "Tuner")
+    !stage && !keys && h.button.class(`tune${t?.tuner ? " active" : ""}`).attr("aria-pressed", ab(!!t?.tuner)).attr("aria-label", "Tuner")
       .disabled(!rig?.engine.connected).on("click", M.PressedTuner({ on: !t?.tuner })).children("♮ Tune"),
     stage && h.button.on("click", M.SelectedTab({ tab: "rig" })).children("✎ Edit"),
     h.button.class(`mute${muted ? " active" : ""}`).attr("aria-pressed", ab(muted))
@@ -197,7 +216,7 @@ const blockLabel = (n: NodeState) => {
 }
 
 const PedalTile = (h: H, n: NodeState, rig: RigState, t: Telemetry | null, selected: boolean) => {
-  const color = typeColor(n.type)
+  const color = nodeColor(n)
   const title = nodeTitle(n, rig.catalog)
   const select = M.SelectedNode({ id: selected ? null : n.id })
   const cls = `ped type-${n.type}${n.bypass ? " off" : ""}${selected ? " sel" : ""}`
@@ -263,13 +282,17 @@ const Board = (h: H, rig: RigState, t: Telemetry | null, selected: string | null
   } catch {
     columns = [g.nodes.map((n) => n.id)]
   }
+  // Keys rigs don't use the input (the keyboard plays the instruments): no tile for it.
+  const unused = (id: string) =>
+    rig.preset.mode === "keys" && byId.get(id)?.type === "input" && !g.edges.some((e) => e.from.split(":")[0] === id)
   const byId = new Map(g.nodes.map((n) => [n.id, n]))
+  columns = columns.map((col) => col.filter((id) => !unused(id))).filter((col) => col.length > 0)
   const stereo = (col: ReadonlyArray<string>) => col.some((id) => stereoOut(g, id))
   return h.div.class("board").attr("role", "group").attr("aria-label", "Signal chain").children(
     columns.flatMap((col, i) => [
       i > 0 && h.span.key(`w${i}`).class(`wire${stereo(columns[i - 1]!) ? " stereo" : ""}`)
         .attr("title", stereo(columns[i - 1]!) ? "stereo" : "mono"),
-      h.div.key(`col${i}`).class("column").children(
+      h.div.key(`col${i}`).class(`column${col.length > 3 ? " grid2" : ""}`).children(
         col.map((id) => byId.get(id)).filter((n): n is NodeState => n !== undefined).map((n) =>
           n.type === "input" || n.type === "output"
             ? IoTile(h, n, rig, t, n.id === selected)
@@ -344,6 +367,14 @@ const Switch = (h: H, n: NodeState, p: ParamDesc, model: AppModel) => {
         .attr("aria-label", p.name)
         .on("click", M.PressedParamReset({ node: n.id, param: p.id, value: v >= 0.5 ? 0 : 1 }))
         .children(v >= 0.5 ? "On" : "Off")
+    )
+  const choices = p.choices ?? []
+  if (choices.length > 6)
+    return h.div.key(p.id).class("switch wide").children(
+      h.span.class("switch-label").children(p.name),
+      h.select.attr("aria-label", p.name).value(String(Math.round(v)))
+        .on("change", ({ value }) => M.PressedParamReset({ node: n.id, param: p.id, value: Number(value) }))
+        .children(choices.map((c, i) => h.option.key(`o${i}`).attr("value", String(i)).children(c)))
     )
   return h.div.key(p.id).class("switch").children(
     h.span.class("switch-label").children(p.name),
@@ -492,7 +523,7 @@ export const Editor = (h: H, n: NodeState, model: AppModel, rig: RigState) => {
   const menuParam = model.knobMenu?.node === n.id ? n.params.find((p) => p.id === model.knobMenu?.param) : undefined
   const changed = n.params.filter((p) => varying.has(p.id)).length
   const sceneName = rig.preset.scenes[rig.preset.scene]?.name ?? sceneLetter(rig.preset.scene)
-  return h.section.class("editor").attr("aria-label", `Edit ${n.id}`).attr("style", `--c:${typeColor(n.type)}`).children(
+  return h.section.class("editor").attr("aria-label", `Edit ${n.id}`).attr("style", `--c:${nodeColor(n)}`).children(
     h.div.class("editor-head").children(
       h.span.class("swatch"),
       h.h2.children(`${blockName(n, rig.catalog)} `, h.span.class("dim").children(n.id)),
@@ -533,6 +564,13 @@ export const RigTab = (h: H, rig: RigState, t: Telemetry | null, model: AppModel
   const sel = model.selected ? rig.graph?.nodes.find((n) => n.id === model.selected) : undefined
   return h.div.class("rig-tab").children(
     Board(h, rig, t, model.selected),
-    sel ? Editor(h, sel, model, rig) : h.p.class("hint board-hint").children("Tap a pedal to edit it. The round switch turns it on and off.")
+    sel
+      ? Editor(h, sel, model, rig)
+      : rig.preset.mode === "keys"
+      ? h.div.class("board-hint row").children(
+        h.p.class("hint").children("Play your MIDI keyboard. Tap a block to edit it; the round switch turns it on and off."),
+        h.button.on("click", M.OpenedSheet({ sheet: "insert" })).children("+ Add instrument")
+      )
+      : h.p.class("hint board-hint").children("Tap a pedal to edit it. The round switch turns it on and off.")
   )
 }

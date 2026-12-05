@@ -189,7 +189,12 @@ json ControlServer::dispatch(const json& req) {
       if (n->paramIndex(ch.value("param", "")) < 0) throw std::runtime_error("bad param in batch");
     }
     for (const auto& b : bypass) needNode(b);
-    for (const auto& ch : changes) setOne(ch);
+    // A plugin preset sets many values at once: it goes first, so the
+    // scene's own values for that block override it.
+    for (const auto& ch : changes)
+      if (ch.value("param", "") == "lv2_preset") setOne(ch);
+    for (const auto& ch : changes)
+      if (ch.value("param", "") != "lv2_preset") setOne(ch);
     for (const auto& b : bypass) {
       auto n = needNode(b);
       n->bypass.store(b.value("bypass", false) && n->bypassable());

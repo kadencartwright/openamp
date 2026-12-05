@@ -100,8 +100,10 @@ void Engine::process(const float* const* in, float* const* out, int n) noexcept 
     }
     publicState_.store(current_ ? int(state_) : 0, std::memory_order_relaxed);
   } else {
+    rtMidiPos_ = 0;
     for (int off = 0; off < n; off += block) runBlock(in, out, off, block);
   }
+  rtMidiCount_ = 0;  // this period's MIDI is used (or dropped while no plan fits)
 
   const std::uint64_t dt = monotonicNanos() - t0;
   const double periodNs = 1e9 * double(n) / cfg_.sampleRate;
@@ -141,7 +143,14 @@ void Engine::runBlock(const float* const* in, float* const* out, int off, int n)
     else
       std::memset(dst, 0, sizeof(float) * n);
   }
-  current_->process(n);
+  // This sub-block's share of the period's MIDI, frames made block-relative.
+  int nm = 0;
+  while (rtMidiPos_ < rtMidiCount_ && rtMidi_[std::size_t(rtMidiPos_)].frame < std::uint32_t(off + n)) {
+    MidiEvent e = rtMidi_[std::size_t(rtMidiPos_++)];
+    e.frame = e.frame >= std::uint32_t(off) ? e.frame - std::uint32_t(off) : 0;
+    rtBlockMidi_[std::size_t(nm++)] = e;
+  }
+  current_->process(n, rtBlockMidi_.data(), nm);
 
   if (state_ == State::StartupMute) {
     startupWait_ -= n;

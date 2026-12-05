@@ -13,12 +13,15 @@ import { Context, Effect, Layer, Schema, Semaphore, Stream, SubscriptionRef } fr
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import {
+  addInstrument,
   captureScene,
   defaultScenes,
   hasTempo,
   tapTempo,
   GraphOpError,
   insertAfter,
+  isInstrument,
+  modeOf,
   moveAfter,
   removeNode,
   sceneBatch,
@@ -35,6 +38,7 @@ import type {
   GraphState,
   LibraryItem,
   MidiMapping,
+  Mode,
   MidiTarget,
   Preset,
   PresetSummary,
@@ -52,13 +56,26 @@ export class RigError extends Schema.TaggedError<RigError>()("RigError", { messa
 const fail = (message: string) => Effect.fail(new RigError({ message }))
 const fromEngine = (e: EngineError) => new RigError({ message: e.message })
 
+// The rig of the mode you are not in, kept as you left it (unsaved edits too).
+const Stashed = Schema.Struct({
+  presetId: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  dirty: Schema.Boolean,
+  scene: Schema.Number,
+  scenes: Schema.Array(P.Scene),
+  graph: P.Graph
+})
+type Stashed = typeof Stashed.Type
+
 const Session = Schema.Struct({
   presetId: Schema.NullOr(Schema.String),
   name: Schema.String,
   dirty: Schema.Boolean,
   scene: Schema.Number,
   scenes: Schema.Array(P.Scene),
-  graph: Schema.NullOr(P.Graph)
+  graph: Schema.NullOr(P.Graph),
+  mode: Schema.optionalKey(P.Mode),
+  stash: Schema.optionalKey(Schema.Struct({ guitar: Schema.optionalKey(Stashed), keys: Schema.optionalKey(Stashed) }))
 })
 type Session = typeof Session.Type
 
@@ -71,6 +88,7 @@ export interface Template {
   readonly graph: Graph
   // Optional footswitch scenes shipped with the template (`meta.scenes`).
   readonly scenes: ReadonlyArray<Scene> | null
+  readonly mode: Mode
 }
 
 // Template scenes may name only what changes; every scene is completed with
@@ -175,7 +193,11 @@ export const makeRig = Effect.gen(function*() {
   let notice: string | null = null
   let tone3000 = { configured: false, connected: false }
   let sessionDirty = false
-  let lv2Cache: ReadonlyArray<{ uri: string; audio_in: number; audio_out: number }> | null = null
+  let lv2Cache: ReadonlyArray<
+    { uri: string; name?: string; audio_in: number; audio_out: number; instrument?: boolean; supported?: boolean }
+  > | null = null
+  let instruments: Array<{ uri: string; name: string; outputs: number }> = []
+  const mode = (): Mode => session.mode ?? "guitar"
 
   const loadTemplates = Effect.promise(async (): Promise<Array<Template>> => {
     const files = (await fs.readdir(cfg.graphsDir).catch(() => [] as Array<string>)).filter((f) => f.endsWith(".json"))
@@ -188,7 +210,8 @@ export const makeRig = Effect.gen(function*() {
           id: f.replace(/\.json$/, ""),
           name,
           graph: resolveTemplate(g, cfg.graphsDir, process.env),
-          scenes: templateScenes(g)
+          scenes: templateScenes(g),
+          mode: modeOf(g)
         })
       } catch {
         // a broken template is skipped, not fatal
@@ -205,8 +228,10 @@ export const makeRig = Effect.gen(function*() {
     for (const f of files) {
       try {
         const p = JSON.parse(await fs.readFile(path.join(presetsDir, f), "utf8"))
-        if (typeof p.id === "string" && typeof p.name === "string")
-          out.push({ id: p.id, name: p.name, updated: String(p.updated ?? "") })
+        if (typeof p.id === "string" && typeof p.name === "string") {
+          const g = p.graph && Array.isArray(p.graph.nodes) && Array.isArray(p.graph.edges) ? p.graph : null
+          out.push({ id: p.id, name: p.name, updated: String(p.updated ?? ""), mode: g ? modeOf(g) : "guitar" })
+        }
       } catch {
         // skipped
       }
@@ -223,10 +248,12 @@ export const makeRig = Effect.gen(function*() {
       name: session.name,
       dirty: session.dirty,
       scene: session.scene,
-      scenes: session.scenes
+      scenes: session.scenes,
+      mode: mode()
     },
     presets,
-    templates: templates.map(({ id, name }) => ({ id, name })),
+    templates: templates.map(({ id, mode, name }) => ({ id, name, mode })),
+    instruments,
     catalog,
     library,
     midi: { mappings, learning, last: lastMidi },
@@ -286,9 +313,20 @@ export const makeRig = Effect.gen(function*() {
       yield* refresh
     })
 
+  // Installed LV2 plugins (none if the engine was built without LV2).
+  const loadLv2List = Effect.gen(function*() {
+    if (!catalog.some((c) => c.type === "lv2")) return
+    lv2Cache = (yield* call("lv2_list").pipe(Effect.orElseSucceed(() => []))) as typeof lv2Cache
+    instruments = (lv2Cache ?? [])
+      .filter((p) => p.instrument === true && p.supported !== false && p.audio_out > 0)
+      .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, outputs: p.audio_out }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  })
+
   // ------------------------------------------------------------ engine (re)connect
   const onConnected = Effect.gen(function*() {
     catalog = yield* decode(Schema.Array(P.CatalogEntry), yield* call("catalog"), "catalog")
+    yield* loadLv2List
     const status = (yield* call("status")) as { generation?: number }
     engineStatus = status
     const live = yield* liveSpec
@@ -346,6 +384,8 @@ export const makeRig = Effect.gen(function*() {
       const v = Math.min(p.max, Math.max(p.min, value))
       yield* call("set_param", { node, param, value: v })
       patchParam(node, param, v)
+      // A plugin preset sets the plugin's other values too: read them back.
+      if (param === "lv2_preset") yield* refresh
       yield* touch()
     })
 
@@ -384,10 +424,16 @@ export const makeRig = Effect.gen(function*() {
         config.channels = Math.min(width, 8)
       if (type === "ir" && config.stereo === undefined) config.stereo = width >= 2
       const { nIn, nOut } = yield* portsOf(type, config)
-      const id = uniqueId(spec, type === "lv2" ? "plugin" : type)
+      const instrument = type === "pad" || (type === "lv2" && instruments.some((i) => i.uri === config.uri))
+      const lv2Name = instrument && type === "lv2" ? instruments.find((i) => i.uri === config.uri)?.name : undefined
+      const base = type !== "lv2" ? type : lv2Name ? (lv2Name.replace(/^mda\s+/i, "").split(/\s+/)[0] ?? "plugin").toLowerCase() : "plugin"
+      const id = uniqueId(spec, base)
       const node: GraphNode = { id, type, config }
+      // Instruments have no audio input: they join the others (or the input's
+      // place), wherever "+ Add" was pressed.
+      const like = graph?.nodes.find((n) => isInstrument(n))?.id ?? null
       const next = yield* Effect.try({
-        try: () => insertAfter(spec, after, node, nIn, nOut, anchor.outputs),
+        try: () => instrument ? addInstrument(spec, node, nOut, like) : insertAfter(spec, after, node, nIn, nOut, anchor.outputs),
         catch: (e) => new RigError({ message: (e as Error).message })
       })
       yield* applyGraph(next)
@@ -406,12 +452,75 @@ export const makeRig = Effect.gen(function*() {
       yield* touch()
     })
 
+  // Moving to a rig of the other mode: the current one is kept (as it is now,
+  // unsaved edits included) and comes back when you switch back. Call before
+  // applying the new graph; run the returned effect once it is applied.
+  const leaveFor = (to: Mode) => {
+    if (to === mode() || !graph) return Effect.void
+    captureCurrent()
+    const from = mode()
+    const kept: Stashed = {
+      presetId: session.presetId,
+      name: session.name,
+      dirty: session.dirty,
+      scene: session.scene,
+      scenes: session.scenes,
+      graph: specFromState(graph)
+    }
+    return Effect.sync(() => {
+      const { [to]: _, ...rest } = session.stash ?? {}
+      session.stash = { ...rest, [from]: kept }
+      session.mode = to
+    })
+  }
+
+  const fromTemplate = (t: Template, name: string) =>
+    Effect.gen(function*() {
+      const switched = leaveFor(t.mode)
+      yield* applyGraph(t.graph)
+      yield* switched
+      session.presetId = null
+      session.name = name.trim() || t.name
+      session.scene = 0
+      session.scenes = t.scenes ? [...t.scenes] : defaultScenes(graph)
+      if (t.scenes) yield* sceneApply(session.scenes[0]!)
+      yield* touch()
+    })
+
+  // The toggle in the top bar. Back to a mode you were in: its rig as you left
+  // it. Else its newest preset; else its template (the keys one is saved as a
+  // preset, so it is in the list from then on).
+  const setMode = (to: Mode) =>
+    Effect.gen(function*() {
+      if (to === mode()) return
+      const kept = session.stash?.[to]
+      if (kept) {
+        const switched = leaveFor(to)
+        yield* applyGraph(kept.graph)
+        yield* switched
+        session.presetId = kept.presetId
+        session.name = kept.name
+        session.scene = kept.scene
+        session.scenes = [...kept.scenes]
+        session.dirty = kept.dirty
+        return yield* touch(false)
+      }
+      const newest = presets.filter((p) => p.mode === to).sort((a, b) => b.updated.localeCompare(a.updated))[0]
+      if (newest) return yield* loadPreset(newest.id)
+      const t = templates.find((x) => x.mode === to)
+      if (!t) return yield* fail(`no ${to} template installed`)
+      yield* fromTemplate(t, t.name)
+      if (to === "keys") yield* savePreset(t.name, true)
+    })
+
   const loadPreset = (id: string) =>
     Effect.gen(function*() {
       if (!/^[A-Za-z0-9_-]+$/.test(id)) return yield* fail("bad preset id")
       const p = yield* readJson(path.join(presetsDir, `${id}.json`), P.Preset, null as unknown as Preset)
       if (!p) return yield* fail(`no preset '${id}'`)
+      const switched = leaveFor(modeOf(p.graph))
       yield* applyGraph(p.graph)
+      yield* switched
       session.presetId = p.id
       session.name = p.name
       session.scenes = p.scenes.length > 0 ? [...p.scenes] : defaultScenes(graph)
@@ -437,7 +546,7 @@ export const makeRig = Effect.gen(function*() {
       const preset: Preset = {
         id,
         name: (name ?? session.name).trim() || "Untitled",
-        graph: { ...spec, meta: { ...spec.meta, name: name ?? session.name } },
+        graph: { ...spec, meta: { ...spec.meta, name: name ?? session.name, mode: mode() } },
         scenes: session.scenes,
         scene: session.scene,
         updated: new Date().toISOString()
@@ -725,14 +834,10 @@ export const makeRig = Effect.gen(function*() {
         case "NewPreset": {
           const t = templates.find((x) => x.id === req.template)
           if (!t) return yield* fail(`no template '${req.template}'`)
-          yield* applyGraph(t.graph)
-          session.presetId = null
-          session.name = req.name.trim() || t.name
-          session.scene = 0
-          session.scenes = t.scenes ? [...t.scenes] : defaultScenes(graph)
-          if (t.scenes) yield* sceneApply(session.scenes[0]!)
-          return yield* touch()
+          return yield* fromTemplate(t, req.name)
         }
+        case "SetMode":
+          return yield* setMode(req.mode)
         case "SavePreset":
           return yield* savePreset(req.name, req.asNew)
         case "DeletePreset": {

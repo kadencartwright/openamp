@@ -153,7 +153,13 @@ export const Preset = Schema.Struct({
 })
 export type Preset = typeof Preset.Type
 
-export const PresetSummary = Schema.Struct({ id: Schema.String, name: Schema.String, updated: Schema.String })
+// Guitar mode: the input (guitar) through amps and pedals. Keys mode: a MIDI
+// keyboard plays instrument blocks (pad, LV2 pianos, organ...). Each preset
+// belongs to one mode; the top bar switches between them.
+export const Mode = Schema.Literals(["guitar", "keys"])
+export type Mode = typeof Mode.Type
+
+export const PresetSummary = Schema.Struct({ id: Schema.String, name: Schema.String, updated: Schema.String, mode: Mode })
 export type PresetSummary = typeof PresetSummary.Type
 
 export const AssetKind = Schema.Literals(["nam", "ir"])
@@ -230,10 +236,13 @@ export const RigState = Schema.Struct({
     name: Schema.String,
     dirty: Schema.Boolean,
     scene: Schema.Number,
-    scenes: Schema.Array(Scene)
+    scenes: Schema.Array(Scene),
+    mode: Mode
   }),
   presets: Schema.Array(PresetSummary),
-  templates: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  templates: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, mode: Mode })),
+  // Installed LV2 instruments the engine can host ("+ Add" in keys mode).
+  instruments: Schema.Array(Schema.Struct({ uri: Schema.String, name: Schema.String, outputs: Schema.Number })),
   catalog: Schema.Array(CatalogEntry),
   library: Schema.Array(LibraryItem),
   midi: Schema.Struct({
@@ -261,6 +270,8 @@ export type ServerFrame = typeof ServerFrame.Type
 export const Rpc = Schema.Union([
   Schema.TaggedStruct("SetParam", { node: Schema.String, param: Schema.String, value: Schema.Number }),
   Schema.TaggedStruct("SetBypass", { node: Schema.String, bypass: Schema.Boolean }),
+  // Switch between guitar and keys: the other mode's rig is kept as it was.
+  Schema.TaggedStruct("SetMode", { mode: Mode }),
   Schema.TaggedStruct("Tap", { node: Schema.String }),
   Schema.TaggedStruct("Mute", { on: Schema.Boolean }),
   Schema.TaggedStruct("Tuner", { on: Schema.Boolean }),

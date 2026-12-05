@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest"
 import {
+  addInstrument,
   captureScene,
   GraphOpError,
   insertAfter,
+  isInstrument,
   layoutColumns,
+  modeOf,
   moveAfter,
   removeNode,
   sceneBatch,
@@ -241,5 +244,52 @@ describe("tapTempo", () => {
     expect(r.bpm).toBe(240)
     r = tapTempo([0], 1900)
     expect(r.bpm).toBeCloseTo(40, 0)
+  })
+})
+
+describe("keys mode", () => {
+  const keys: Graph = {
+    meta: { mode: "keys" },
+    nodes: [
+      { id: "in", type: "input" },
+      { id: "piano", type: "lv2", config: { uri: "urn:piano" } },
+      { id: "eq", type: "eq", config: { channels: 2 } },
+      { id: "out", type: "output" }
+    ],
+    edges: [
+      { from: "piano:0", to: "eq:0" },
+      { from: "piano:1", to: "eq:1" },
+      { from: "eq:0", to: "out:0" },
+      { from: "eq:1", to: "out:1" }
+    ]
+  }
+
+  it("an instrument joins the ones already there (its outputs mix with theirs)", () => {
+    const g = addInstrument(keys, { id: "pad", type: "pad" }, 2, "piano")
+    expect(edges(g)).toEqual(expect.arrayContaining(["pad:0>eq:0", "pad:1>eq:1", "piano:0>eq:0"]))
+    expect(g.nodes.map((n) => n.id)).toEqual(["in", "piano", "pad", "eq", "out"])
+    expect(layoutColumns(g)[0]).toEqual(["in", "piano", "pad"])
+    // A mono organ feeds both sides.
+    expect(edges(addInstrument(keys, { id: "organ", type: "lv2" }, 1, "piano"))).toEqual(
+      expect.arrayContaining(["organ:0>eq:0", "organ:0>eq:1"])
+    )
+  })
+
+  it("the first instrument in a guitar rig goes where the input feeds", () => {
+    const g = addInstrument(chain, { id: "pad", type: "pad" }, 2, null)
+    expect(edges(g)).toEqual(expect.arrayContaining(["in:0>amp:0", "pad:0>amp:0", "pad:1>amp:0"]))
+    expect(() => addInstrument(chain, { id: "amp", type: "pad" }, 2, null)).toThrow(GraphOpError)
+  })
+
+  it("knows a rig's mode and which blocks are instruments", () => {
+    expect(modeOf(keys)).toBe("keys")
+    expect(modeOf(chain)).toBe("guitar")
+    expect(modeOf({ ...keys, meta: {} })).toBe("keys") // nothing listens to the input
+    expect(modeOf(addInstrument(chain, { id: "pad", type: "pad" }, 2, null))).toBe("keys")
+    expect(modeOf({ ...chain, meta: { mode: "guitar" } })).toBe("guitar")
+    expect(isInstrument({ type: "pad" })).toBe(true)
+    expect(isInstrument({ type: "lv2", info: { instrument: true } })).toBe(true)
+    expect(isInstrument({ type: "lv2", info: { instrument: false } })).toBe(false)
+    expect(isInstrument({ type: "delay" })).toBe(false)
   })
 })

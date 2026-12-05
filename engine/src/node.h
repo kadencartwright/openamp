@@ -21,6 +21,14 @@ namespace openamp {
 
 using json = nlohmann::json;
 
+// One MIDI channel message (1-3 bytes). `frame` is the offset within the
+// audio block it belongs to.
+struct MidiEvent {
+  std::uint32_t frame;
+  std::uint8_t size;
+  std::uint8_t data[3];
+};
+
 struct ParamDesc {
   enum class Kind { Continuous, Toggle, Choice };
   std::string id;
@@ -96,6 +104,15 @@ class Node {
 
   // ---- RT
   virtual void process(const float* const* in, float* const* out, int n) noexcept = 0;
+  // Instruments: the MIDI for the next process() call (frames within that
+  // block, in order), handed over just before it. allNotesOff() comes when the
+  // block is bypassed, so nothing hangs while it is not processed.
+  virtual bool acceptsMidi() const noexcept { return false; }
+  virtual void midi(const MidiEvent* ev, int count) noexcept {
+    (void)ev;
+    (void)count;
+  }
+  virtual void allNotesOff() noexcept {}
 
   // ---- params (any thread)
   const std::vector<ParamDesc>& params() const noexcept { return params_; }
@@ -111,6 +128,9 @@ class Node {
   json describe() const;  // id, type, io, params with current values, bypass, info
 
  protected:
+  // Called after setParam stored a new value (on the caller's thread, which
+  // may be the audio thread): must be lock-free and allocation-free.
+  virtual void onParam(int index) noexcept { (void)index; }
   double sampleRate_ = 48000.0;
   int maxBlock_ = 64;
   bool prepared_ = false;

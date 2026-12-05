@@ -11,6 +11,8 @@
   pffft,
   doctest,
   swh_lv2,
+  mda_lv2,
+  setbfree,
   nam-core,
 }:
 
@@ -38,7 +40,11 @@ stdenv.mkDerivation {
   ];
 
   checkInputs = [ doctest ];
-  nativeCheckInputs = [ swh_lv2 ];
+  nativeCheckInputs = [
+    swh_lv2
+    mda_lv2
+    setbfree
+  ];
 
   cmakeFlags = [
     "-DCMAKE_BUILD_TYPE=Release"
@@ -52,7 +58,7 @@ stdenv.mkDerivation {
   # Tests use example .nam files shipped in the pinned NeuralAmpModelerCore sources
   # and the swh LV2 bundle for the plugin-host test.
   preCheck = ''
-    export LV2_PATH=${swh_lv2}/lib/lv2
+    export LV2_PATH=${swh_lv2}/lib/lv2:${mda_lv2}/lib/lv2:${setbfree}/lib/lv2
   '';
   checkPhase = ''
     runHook preCheck

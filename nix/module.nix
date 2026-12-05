@@ -263,9 +263,16 @@ in
       };
       connectMidi = mkOption {
         type = types.listOf types.str;
-        default = [ ];
+        default = [ "@hardware" ];
         example = [ "~.*FCB1010.*" ];
-        description = "Default MIDI sources (foot controllers) for the engine's midi_in port (the last-used routing is remembered, as for connectInputs).";
+        description = ''
+          MIDI sources (keyboards for keys mode, foot controllers) for the
+          engine's midi_in port. Unlike audio, MIDI sources add up: the engine
+          connects every port these match (`~regex`), plus the ones you
+          connected yourself last time. `@hardware` is every physical MIDI
+          source (USB keyboards and controllers, as they are plugged in) except
+          ALSA's "Midi Through". `[ ]`: only what you connect yourself.
+        '';
       };
       march = mkOption {
         type = types.nullOr types.str;
@@ -281,6 +288,21 @@ in
         type = types.listOf types.str;
         default = [ ];
         description = "Extra `openamp-engine` arguments.";
+      };
+      lv2Plugins = mkOption {
+        type = types.listOf types.package;
+        default = with pkgs; [
+          mda_lv2
+          setbfree
+        ];
+        defaultText = literalExpression "with pkgs; [ mda_lv2 setbfree ]";
+        example = literalExpression "with pkgs; [ mda_lv2 setbfree x42-plugins ]";
+        description = ''
+          LV2 plugin packages the engine can host (the "+ Add" list): the
+          instruments of the keys rig (mda Piano, EPiano and JX10 synth; the
+          setBfree tonewheel organ) by default. Plugins in ~/.lv2 and in the
+          system and user profiles are found as well.
+        '';
       };
     };
 
@@ -472,7 +494,17 @@ in
           "wireplumber.service"
         ];
         wants = optional (cfg.engine.backend == "jack") "pipewire.service";
-        environment = optionalAttrs (cfg.engine.backend == "jack") {
+        environment = {
+          LV2_PATH = concatStringsSep ":" (
+            map (p: "${p}/lib/lv2") cfg.engine.lv2Plugins
+            ++ [
+              "%h/.lv2"
+              "/etc/profiles/per-user/${cfg.user}/lib/lv2"
+              "/run/current-system/sw/lib/lv2"
+            ]
+          );
+        }
+        // optionalAttrs (cfg.engine.backend == "jack") {
           # What `pw-jack -p <block>` sets up, scoped to this service only.
           LD_LIBRARY_PATH = "${config.services.pipewire.package.jack}/lib";
           PIPEWIRE_QUANTUM = "${block}/${rate}";

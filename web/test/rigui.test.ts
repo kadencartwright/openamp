@@ -16,6 +16,7 @@ import {
   groupItems,
   initials,
   liveScenes,
+  modePresets,
   rankIrs,
   sceneSummary,
   sceneVarying,
@@ -24,7 +25,7 @@ import {
   tileSubtitle,
   tileValues
 } from "../src/ui/rigInfo.ts"
-import { formatValue, grText } from "../src/ui/format.ts"
+import { formatValue, grText, noteName } from "../src/ui/format.ts"
 import { tapNodeOf } from "../src/ui/rigView.ts"
 import { SendRpc } from "../src/ui/services.ts"
 import { tunerState } from "../src/ui/tuner.ts"
@@ -129,9 +130,10 @@ const scene = (name: string, mix: number, decay: number, od1Off: boolean) => ({
 const rig: RigState = {
   engine: { connected: true, error: null, status: {} },
   graph,
-  preset: { id: "p1", name: "Sunday AM", dirty: false, scene: 1, scenes: [scene("CLN", 0.28, 4.5, true), scene("PAD", 0.55, 12, true), scene("LD", 0.3, 5, false)] },
-  presets: [{ id: "p0", name: "Early", updated: "" }, { id: "p1", name: "Sunday AM", updated: "" }, { id: "p2", name: "Evening", updated: "" }],
+  preset: { id: "p1", name: "Sunday AM", dirty: false, scene: 1, scenes: [scene("CLN", 0.28, 4.5, true), scene("PAD", 0.55, 12, true), scene("LD", 0.3, 5, false)], mode: "guitar" },
+  presets: [{ id: "p0", name: "Early", updated: "" , mode: "guitar" }, { id: "p1", name: "Sunday AM", updated: "" , mode: "guitar" }, { id: "p2", name: "Evening", updated: "" , mode: "guitar" }],
   templates: [],
+  instruments: [],
   catalog: [
     { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
     { type: "ir", label: "Cabinet IR", category: "cab", description: "", params: [] },
@@ -534,5 +536,94 @@ describe("tuner", () => {
       s.loaded("rig", rig).loaded("telemetry", tuning(-0.4)).loaded("connected", true)
         .expect(Locator.text("0¢ · 110.0 Hz")).toExist()
         .expect(HtmlLocator.role("img", { name: "0 cents" })).toExist()
+    }))
+})
+
+describe("keys mode", () => {
+  const zone = [
+    { ...p("midi_channel", 0, { kind: "choice", min: 0, max: 16 }), choices: ["omni", ...Array.from({ length: 16 }, (_, i) => String(i + 1))] },
+    p("key_low", 0, { unit: "note", min: 0, max: 127 }),
+    p("key_high", 127, { unit: "note", min: 0, max: 127 }),
+    p("transpose", 0, { unit: "st", min: -48, max: 48 })
+  ]
+  const piano = node("piano", "lv2", [
+    p("level_db", -9, { unit: "dB", min: -40, max: 12 }),
+    ...zone,
+    { ...p("lv2_preset", 1, { kind: "choice", min: 0, max: 8 }), choices: ["(plugin default)", "Concert Piano", "Dark Piano", "Dance Piano", "MDA Piano", "Plain Piano", "School Piano", "Broken Piano", "Compressed Piano"] }
+  ], { inputs: 0, outputs: 2, info: { name: "mda Piano", instrument: true, uri: "urn:piano" } })
+  const pad = node("pad", "pad", [p("attack_s", 1.2, { unit: "s", min: 0.005, max: 8 }), p("level_db", -8, { unit: "dB", min: -40, max: 6 }), ...zone], { inputs: 0, outputs: 2 })
+  const keysGraph = {
+    generation: 2,
+    nodes: [node("in", "input", [], { inputs: 0, outputs: 2 }), piano, pad, node("out", "output", [], { inputs: 2, outputs: 0 })],
+    edges: [
+      { from: "piano:0", to: "out:0" }, { from: "piano:1", to: "out:1" },
+      { from: "pad:0", to: "out:0" }, { from: "pad:1", to: "out:1" }
+    ]
+  }
+  const keysRig: RigState = {
+    ...rig,
+    graph: keysGraph,
+    preset: { id: "k1", name: "Sunday P&W Keys", dirty: false, scene: 0, scenes: [{ name: "Piano + Pad", params: {}, bypass: {} }], mode: "keys" },
+    presets: [...rig.presets, { id: "k1", name: "Sunday P&W Keys", updated: "", mode: "keys" }, { id: "k2", name: "Christmas Eve", updated: "", mode: "keys" }],
+    templates: [{ id: "default", name: "Default rig", mode: "guitar" }, { id: "keys-worship", name: "Sunday P&W Keys", mode: "keys" }],
+    catalog: [...rig.catalog, { type: "pad", label: "Pad synth", category: "instrument", description: "Worship pad", params: [] }],
+    instruments: [{ uri: "urn:piano", name: "mda Piano", outputs: 2 }, { uri: "urn:organ", name: "setBfree Organ", outputs: 2 }]
+  }
+
+  it("names notes and semitones, and shows an instrument's preset or zone", () => {
+    assert.strictEqual(noteName(60), "C4")
+    assert.strictEqual(noteName(61), "C♯4")
+    assert.strictEqual(formatValue(p("key_low", 21, { unit: "note", min: 0, max: 127 }), 21), "A0")
+    assert.strictEqual(formatValue(p("transpose", -12, { unit: "st", min: -48, max: 48 }), -12), "−12 st")
+    assert.strictEqual(formatValue(p("transpose", 7, { unit: "st", min: -48, max: 48 }), 7), "+7 st")
+    assert.strictEqual(tileSubtitle(piano, keysRig), "Concert") // "Concert Piano" on the Piano block
+    assert.strictEqual(tileSubtitle(pad, keysRig), "pad synth")
+    const split = { ...pad, params: pad.params.map((x) => (x.id === "key_high" ? { ...x, value: 59 } : x)) }
+    assert.strictEqual(tileSubtitle(split, keysRig), "C-1–B3")
+    assert.deepStrictEqual(tileValues(pad), [["Swell", "1.2 s"], ["Level", "-8"]])
+    assert.deepStrictEqual(tileValues(piano), [["Level", "-9"], ["Trans", "0 st"]])
+    assert.deepStrictEqual(modePresets(keysRig).map((x) => x.id), ["k1", "k2"])
+    assert.deepStrictEqual(modePresets(rig).map((x) => x.id), ["p0", "p1", "p2"])
+    assert.deepStrictEqual(stageSwitches(keysGraph).map((n) => n.id), ["piano", "pad"])
+  })
+
+  it.effect("the toggle switches mode; preset arrows stay within the mode", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, { ...loaded, rig: keysRig })
+      s.send(AppMessage.PressedPresetStep({ delta: 1 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "LoadPreset", id: "k2" })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedPresetStep({ delta: -1 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "LoadPreset", id: "k2" }) // wraps within the two keys presets
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedMode({ mode: "guitar" })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetMode", mode: "guitar" })
+      s.resolve(SendRpc, null)
+      // "+ Add instrument" with nothing selected: an LV2 instrument by its URI.
+      s.send(AppMessage.PressedInsert({ type: "lv2", uri: "urn:organ" })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "InsertNode", type: "lv2", after: "in", config: { uri: "urn:organ" } })
+      s.resolve(SendRpc, null)
+    }))
+
+  it.effect("keys mode: the toggle, no tuner, instruments to add, long choices as a list", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", keysRig).loaded("telemetry", telemetry).loaded("connected", true)
+        .expect(HtmlLocator.role("button", { name: "Keys" })).toExist()
+        .expect(HtmlLocator.role("button", { name: "Guitar" })).toExist()
+        .expect(HtmlLocator.role("button", { name: "Tuner" })).toBeAbsent()
+        .expect(Locator.text("PRESET 1 OF 2")).toExist()
+        .expect(Locator.text("Concert")).toExist() // the piano tile: its preset
+        .click(HtmlLocator.role("button", { name: "+ Add instrument" }))
+        .expect(Locator.text("setBfree Organ")).toExist()
+        .expect(Locator.text("Pad synth")).toExist()
+
+      const e = yield* HtmlScene.make(AppNoDeps, {})
+      e.loaded("rig", keysRig).loaded("telemetry", telemetry).loaded("connected", true)
+        .click(HtmlLocator.role("button", { name: "lv2 piano" }))
+        .expect(HtmlLocator.role("combobox", { name: "lv2_preset" })).toExist()
+        .expect(HtmlLocator.role("combobox", { name: "midi_channel" })).toExist()
+        .expect(HtmlLocator.role("slider", { name: "transpose" })).toExist()
     }))
 })

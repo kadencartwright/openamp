@@ -5,7 +5,10 @@
 # Covers: JACK client + regex autoconnect, hotplug autoconnect, MIDI input to a
 # mapping, host buffer-size change -> automatic rebuild, RT allocation count,
 # control-service security checks, engine restart -> session restore,
-# remembered routing (re-routing, an unplugged client, a restart).
+# remembered routing (re-routing, an unplugged client, a restart), keys mode
+# (the Sunday P&W Keys rig played from MIDI, then back to the guitar rig).
+# Keys mode needs the mda and setBfree LV2 plugins on LV2_PATH; set
+# KEYS_REQUIRED=1 to fail rather than skip without them.
 #
 # Usage (dev shell):  ENGINE_BIN=engine/build CONTROL="node web/src/server/main.ts" \
 #                     GRAPHS=engine/graphs tests/integration.sh
@@ -77,7 +80,7 @@ waitfor 10 jack_lsp || fail "jackd did not start"
 start_engine() {
   "$ENGINE_BIN/openamp-engine" --backend jack --no-mlock --socket "$work/e.sock" \
     --connect-in '~system:capture_1$' --connect-out 'system:playback_1,~system:playback_2$' \
-    --connect-midi '~midiseq:out' --routing-file "$work/routing.json" >>"$work/engine.log" 2>&1 &
+    --connect-midi '~midiseq:out,@hardware' --routing-file "$work/routing.json" >>"$work/engine.log" 2>&1 &
   engine_pid=$!
   pids+=($engine_pid)
   waitfor 10 test -S "$work/e.sock" || fail "engine socket missing"
@@ -159,6 +162,30 @@ sleep 0.5
 step "RT safety counters"
 [ "$(tele "t['rt_allocations']")" = 0 ] || fail "allocations on the audio thread"
 [ "$(tele "t['callbacks'] > 100")" = True ] || fail "engine not being called"
+
+step "keys mode: Sunday P&W Keys played from MIDI, then back to the guitar rig as it was"
+if [ "$(state "any(i['uri'].endswith('mda/Piano') for i in s['instruments'])")" = True ]; then
+  rpc '{"_tag":"MidiRemove","id":"m1"}' | grep -q '"ok":true' || fail "midi remove"
+  rpc '{"_tag":"SetMode","mode":"keys"}' | grep -q '"ok":true' || fail "switch to keys: $(rpc '{"_tag":"SetMode","mode":"keys"}')"
+  keys_saved() { [ "$(state "s['preset']['mode'], s['preset']['name'], s['preset']['id'] is not None")" = 'keys Sunday P&W Keys True' ]; }
+  waitfor 5 keys_saved || fail "keys rig not loaded and saved: $(state "s['preset']['mode'], s['preset']['name'], s['preset']['id']")"
+  [ "$(state "[p['mode'] for p in s['presets'] if p['name'] == 'Sunday P&W Keys']")" = "['keys']" ] || fail "keys preset not listed"
+  # jack_midiseq plays middle C every 250 ms: the piano (scene PNO) sounds.
+  waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"piano\"][\"peaks\"]) > 1e-3 and max(t[\"outputs\"][0][\"peak\"], 0) > 1e-3)')\" = True ]" ||
+    fail "the piano did not play from MIDI: $(tele "t['nodes'].get('piano'), t['outputs']")"
+  rpc '{"_tag":"SelectScene","index":3}' | grep -q '"ok":true' || fail "organ scene"
+  waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"organ\"][\"peaks\"]) > 1e-3)')\" = True ]" ||
+    fail "the organ (setBfree, LV2 worker) did not play: $(tele "t['nodes'].get('organ')")"
+  [ "$(tele "t['rt_allocations']")" = 0 ] || fail "allocations on the audio thread in keys mode"
+  rpc '{"_tag":"SetMode","mode":"guitar"}' | grep -q '"ok":true' || fail "switch to guitar"
+  guitar_back() { [ "$(state "s['preset']['mode'], any(n['id'] == 'gain' for n in s['graph']['nodes'])")" = 'guitar True' ]; }
+  waitfor 5 guitar_back ||
+    fail "the guitar rig (with its inserted gain block) did not come back: $(state "s['preset']")"
+elif [ "${KEYS_REQUIRED:-0}" = 1 ]; then
+  fail "no LV2 instruments (mda Piano) on LV2_PATH"
+else
+  echo "   (skipped: no LV2 instruments on LV2_PATH)"
+fi
 
 step "routing memory: re-route out_2; route in_2 from a client that then goes away"
 waitfor 5 bash -c '[ "$(routing out_2)" = "[\"system:playback_2\"]" ]' ||

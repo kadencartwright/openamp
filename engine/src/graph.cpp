@@ -199,6 +199,10 @@ std::unique_ptr<CompiledGraph> compileGraph(const GraphSpec& spec,
     st.bypassable = n->bypassable();
     st.bypassMix = (st.bypassable && n->bypass.load()) ? 1.f : 0.f;
     st.bypassStep = float(block) / float(sampleRate * 0.010);  // 10 ms bypass crossfade
+    st.midi = n->acceptsMidi();
+    st.notesOff = st.bypassMix >= 1.f;
+    st.quietLimit = std::max(1, int(0.25 * sampleRate / double(block)));
+    st.quietBlocks = st.notesOff ? st.quietLimit : 0;
     for (int c = 0; c < st.nIn; ++c) {
       auto it = inputs.find({id, c});
       if (it == inputs.end()) {
@@ -227,7 +231,7 @@ std::unique_ptr<CompiledGraph> compileGraph(const GraphSpec& spec,
   return g;
 }
 
-void CompiledGraph::process(int n) noexcept {
+void CompiledGraph::process(int n, const MidiEvent* ev, int count) noexcept {
   for (auto& st : steps_) {
     for (auto& s : st.sums) {
       float* d = s.dst;
@@ -245,6 +249,44 @@ void CompiledGraph::process(int n) noexcept {
     if (m0 < target) m1 = std::min(target, m0 + st.bypassStep);
     if (m0 > target) m1 = std::max(target, m0 - st.bypassStep);
     st.bypassMix = m1;
+    if (st.midi) {
+      // An instrument switched off (a scene change) hears no more notes and
+      // lets the ones it is playing ring out (their release, sustain), like
+      // lifting your hands; once its output has been silent for ~0.25 s it is
+      // no longer run. No crossfade: it has no input to pass on.
+      if (target >= 1.f && !st.notesOff) {
+        st.node->allNotesOff();
+        st.notesOff = true;
+        st.quietBlocks = 0;
+      } else if (target < 1.f) {
+        st.notesOff = false;
+        st.quietBlocks = 0;
+      }
+      if (st.notesOff && st.quietBlocks >= st.quietLimit) {
+        for (int c = 0; c < st.nOut; ++c) std::memset(st.out[c], 0, sizeof(float) * n);
+      } else {
+        st.node->midi(ev, st.notesOff ? 0 : count);
+        st.node->process(st.in.data(), st.out.data(), n);
+        if (st.notesOff) {
+          float pk = 0.f;
+          for (int c = 0; c < st.nOut; ++c)
+            for (int i = 0; i < n; ++i) pk = std::max(pk, std::fabs(st.out[c][i]));
+          st.quietBlocks = pk < 1e-5f ? st.quietBlocks + 1 : 0;
+        }
+      }
+      for (int c = 0; c < st.nOut; ++c) {
+        float* o = st.out[c];
+        bool bad = false;
+        for (int i = 0; i < n; ++i)
+          if (!std::isfinite(o[i])) {
+            o[i] = 0.f;
+            bad = true;
+          }
+        if (bad) st.node->nonFinite.fetch_add(1, std::memory_order_relaxed);
+        st.node->outMeters[c].update(o, n);
+      }
+      continue;
+    }
 
     auto dry = [&](int c) noexcept -> const float* {
       if (st.nIn == 0) return nullptr;
@@ -321,8 +363,12 @@ GraphManager::Result GraphManager::applyLocked(const GraphSpec& specIn, bool for
   std::vector<std::pair<std::shared_ptr<Node>, const NodeSpec*>> deferredParams;
 
   auto applyParams = [&](Node& n, const NodeSpec& ns) {
+    // A plugin preset first: it sets the plugin's other params, which the
+    // spec's own values (tweaks on top of the preset) then override.
+    if (auto it = ns.params.find("lv2_preset"); it != ns.params.end()) n.setParam(it->first, it->second);
     for (const auto& [k, v] : ns.params)
-      if (!n.setParam(k, v)) r.warnings.push_back("node '" + ns.id + "': unknown param '" + k + "' ignored");
+      if (k != "lv2_preset" && !n.setParam(k, v))
+        r.warnings.push_back("node '" + ns.id + "': unknown param '" + k + "' ignored");
     n.bypass.store(ns.bypass && n.bypassable());
   };
 

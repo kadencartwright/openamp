@@ -1,7 +1,7 @@
 // Pure helpers behind the pedalboard, capture picker and stage views: what a
 // pedal tile shows, which scenes change what, how captures group and filter.
 // Kept free of the view code so they are easy to test.
-import { captureScene, hasTempo } from "../shared/graphOps.ts"
+import { captureScene, hasTempo, isInstrument } from "../shared/graphOps.ts"
 import type { CatalogEntry, GraphState, LibraryItem, NodeState, ParamDesc, RigState, Scene } from "../shared/protocol.ts"
 import { splitPort } from "../shared/protocol.ts"
 import { assetLabel, formatValue, typeLabel } from "./format.ts"
@@ -24,9 +24,16 @@ const TYPE_COLORS: Record<string, string> = {
   tape: "#c98a5a",
   reverb: "#3fa7a0",
   ambient: "#3fa7a0",
-  lv2: "#b05fc2"
+  lv2: "#b05fc2",
+  pad: "#7c8cf0"
 }
+const INSTRUMENT_COLOR = "#4fb3d9"
 export const typeColor = (type: string) => TYPE_COLORS[type] ?? "#8b93a1"
+// A block's colour: hosted instruments (pianos, organ) get their own.
+export const nodeColor = (n: NodeState) => (n.type === "lv2" && isInstrument(n) ? INSTRUMENT_COLOR : typeColor(n.type))
+
+// The presets of the mode the rig is in (the list, arrows and stepping).
+export const modePresets = (rig: RigState) => rig.presets.filter((p) => p.mode === rig.preset.mode)
 
 // ---------------------------------------------------------------- names
 
@@ -45,6 +52,7 @@ const SHORT: Record<string, string> = {
   tape: "Tape",
   reverb: "Hall reverb",
   ambient: "Ambient",
+  pad: "Pad",
   input: "IN",
   output: "OUT"
 }
@@ -53,6 +61,8 @@ const SHORT: Record<string, string> = {
 export const blockName = (n: NodeState, catalog: ReadonlyArray<CatalogEntry>): string => {
   const label = (n.ui as { label?: unknown } | undefined)?.label
   if (typeof label === "string" && label.trim()) return label.trim()
+  const plugin = (n.info as { name?: unknown } | null | undefined)?.name
+  if (n.type === "lv2" && typeof plugin === "string" && plugin) return plugin.replace(/^mda\s+/i, "")
   return SHORT[n.type] ?? typeLabel(n.type, catalog)
 }
 
@@ -75,7 +85,8 @@ const TILE_PARAMS: Record<string, ReadonlyArray<[string, string]>> = {
   chorus: [["rate_hz", "Rate"], ["mix", "Mix"]],
   delay: [["feedback", "Fdbk"], ["mix", "Mix"]],
   reverb: [["decay_s", "Decay"], ["mix", "Mix"]],
-  ambient: [["decay_s", "Decay"], ["mix", "Mix"]]
+  ambient: [["decay_s", "Decay"], ["mix", "Mix"]],
+  pad: [["attack_s", "Swell"], ["level_db", "Level"]]
 }
 
 // Compact value text for a tile ("9.0 kHz" -> "9k", "120 ms" stays).
@@ -92,7 +103,7 @@ export const tileValues = (n: NodeState): Array<[string, string]> => {
     const mix = param(n, "mix")
     return [["Echo", `${Math.round(ms)} ms`], ...(mix ? [["Mix", compactValue(mix, paramValue(mix))] as [string, string]] : [])]
   }
-  const wanted = TILE_PARAMS[n.type]
+  const wanted = TILE_PARAMS[n.type] ?? (isInstrument(n) ? [["level_db", "Level"], ["transpose", "Trans"]] as const : undefined)
   const ps = wanted
     ? wanted.flatMap(([id, label]) => {
       const p = param(n, id)
@@ -104,6 +115,21 @@ export const tileValues = (n: NodeState): Array<[string, string]> => {
 
 // The second line of a tile ("transparent", "♪. sync", the capture name...).
 export const tileSubtitle = (n: NodeState, rig: RigState): string => {
+  if (isInstrument(n)) {
+    // Its preset (LV2), else what part of the keyboard plays it.
+    const pr = param(n, "lv2_preset")
+    if (pr && paramValue(pr) >= 0.5) {
+      // "Concert Piano" on the Piano block reads "Concert".
+      const label = formatValue(pr, paramValue(pr))
+      const name = blockName(n, rig.catalog).toLowerCase()
+      return label.split(/\s+/).filter((w) => w.toLowerCase() !== name).join(" ") || label
+    }
+    const lo = param(n, "key_low"), hi = param(n, "key_high")
+    const zone = lo && hi && (paramValue(lo) > 0 || paramValue(hi) < 127)
+      ? `${formatValue(lo, paramValue(lo))}–${formatValue(hi, paramValue(hi))}`
+      : null
+    return zone ?? (n.type === "pad" ? "pad synth" : "instrument")
+  }
   if (n.type === "drive") {
     const v = param(n, "voicing")
     return v ? formatValue(v, paramValue(v)) : n.id
@@ -247,6 +273,11 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
         lines.push(`${name}${d !== undefined ? ` ${d.toFixed(d < 10 ? 1 : 0).replace(/\.0$/, "")} s` : ""}`)
         break
       }
+      case "pad": {
+        const lvl = v("level_db")
+        lines.push(lvl !== undefined && Math.round(lvl) !== 0 ? `${name} ${lvl > 0 ? "+" : "−"}${Math.abs(Math.round(lvl))} dB` : name)
+        break
+      }
       default:
         lines.push(name)
     }
@@ -255,7 +286,7 @@ export const sceneSummary = (scene: Scene, g: GraphState, rig: RigState): Array<
 }
 
 // Blocks that get a big footswitch on the stage screen.
-const STAGE_TYPES = new Set(["comp", "octave", "drive", "chorus", "delay", "tape", "reverb", "ambient", "lv2", "nam"])
+const STAGE_TYPES = new Set(["comp", "octave", "drive", "chorus", "delay", "tape", "reverb", "ambient", "lv2", "pad", "nam"])
 export const stageSwitches = (g: GraphState): Array<NodeState> =>
   g.nodes.filter((n) => n.bypassable && STAGE_TYPES.has(n.type) && n.type !== "nam").slice(0, 6)
 

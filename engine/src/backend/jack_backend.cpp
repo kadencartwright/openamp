@@ -2,6 +2,8 @@
 
 #include <jack/jack.h>
 #include <jack/midiport.h>
+#include <cctype>
+#include <cstdlib>
 
 #include <cstring>
 #include <iostream>
@@ -81,7 +83,8 @@ int JackBackend::processCb(unsigned nframes, void* arg) {
       m.frame = ev.time;
       m.size = std::uint8_t(ev.size);
       std::memcpy(m.data, ev.buffer, ev.size);
-      self->engine_.midiIn().push(m);
+      self->engine_.midiIn().push(m);  // control service (mappings, MIDI learn)
+      self->engine_.addMidi(m);        // instruments
     }
   }
   if (self->changedSampleRate() > 0) {  // wrong rate until the restart: stay silent
@@ -177,6 +180,28 @@ void JackBackend::start() {
   autoconnect();
 }
 
+namespace {
+// ALSA's loopback MIDI port (and PipeWire's bridge of it) is not an instrument.
+bool isMidiThrough(const std::string& name, jack_port_t* port) {
+  auto through = [](std::string s) {
+    for (auto& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return s.find("midi through") != std::string::npos || s.find("midi-through") != std::string::npos;
+  };
+  if (through(name)) return true;
+  if (port) {
+    char* aliases[2] = {static_cast<char*>(std::malloc(jack_port_name_size())),
+                        static_cast<char*>(std::malloc(jack_port_name_size()))};
+    const int n = jack_port_get_aliases(port, aliases);
+    bool hit = false;
+    for (int k = 0; k < n; ++k) hit = hit || through(aliases[k]);
+    std::free(aliases[0]);
+    std::free(aliases[1]);
+    if (hit) return true;
+  }
+  return false;
+}
+}  // namespace
+
 void JackBackend::autoconnect() {
   json log = json::array();
   // '~regex' -> first matching port with the wanted direction; else literal.
@@ -222,10 +247,33 @@ void JackBackend::autoconnect() {
     for (const auto& p : splitBar(opts_.connectOutputs[c]))
       link(p, jack_port_name(out_[c]), resolve(p, JackPortIsInput, JACK_DEFAULT_AUDIO_TYPE));
   }
-  if (midiIn_ && !remembered(midiIn_, true))
+  // MIDI sources add up (a keyboard and a foot controller): the remembered
+  // ones and every port the defaults match ("~regex": all matching sources;
+  // "@hardware": every physical MIDI source except ALSA's "Midi Through").
+  if (midiIn_) {
+    remembered(midiIn_, true);
     for (const auto& spec : opts_.connectMidi)
-      for (const auto& p : splitBar(spec))
-        link(p, resolve(p, JackPortIsOutput, JACK_DEFAULT_MIDI_TYPE), jack_port_name(midiIn_));
+      for (const auto& p : splitBar(spec)) {
+        std::vector<std::string> srcs;
+        if (p == "@hardware" || (!p.empty() && p[0] == '~')) {
+          const bool hw = p == "@hardware";
+          const char** ports = jack_get_ports(client_, hw ? nullptr : p.c_str() + 1, JACK_DEFAULT_MIDI_TYPE,
+                                              JackPortIsOutput | (hw ? JackPortIsPhysical : 0));
+          for (int k = 0; ports && ports[k]; ++k) {
+            const std::string name = ports[k];
+            jack_port_t* port = jack_port_by_name(client_, ports[k]);
+            if (port && jack_port_is_mine(client_, port)) continue;
+            if (hw && isMidiThrough(name, port)) continue;
+            srcs.push_back(name);
+          }
+          if (ports) jack_free(ports);
+          if (srcs.empty()) log.push_back(json{{"spec", p}, {"ok", false}, {"error", "no port matches"}});
+        } else {
+          srcs.push_back(p);
+        }
+        for (const auto& s : srcs) link(p, s, jack_port_name(midiIn_));
+      }
+  }
   std::lock_guard lk(logMutex_);
   connectLog_ = std::move(log);
 }

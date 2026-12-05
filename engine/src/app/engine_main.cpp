@@ -39,7 +39,10 @@ Usage: openamp-engine [options]
   --jack-server NAME          server name
   --connect-in  P1,P2         ports feeding in_1,in_2 ('|' joins several ports)
   --connect-out P1,P2         ports fed by out_1,out_2 ('|' joins several ports)
-  --connect-midi P1,...       MIDI sources for midi_in (foot controller)
+  --connect-midi P1,...       MIDI sources for midi_in (keyboards, foot controllers):
+                              every port they match, added to the remembered ones;
+                              '@hardware' = every physical MIDI source except
+                              "Midi Through"
                               A port starting with '~' is a regex, e.g.
                               '~Scarlett.*capture_(FL|AUX0)'; autoconnect re-runs
                               when ports appear (USB hotplug)

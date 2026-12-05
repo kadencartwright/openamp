@@ -65,6 +65,8 @@ add_library(openamp_core STATIC
   src/nodes/ir_node.cpp
   src/nodes/delay_node.cpp
   src/nodes/tape_node.cpp
+  src/nodes/pad_node.cpp
+  src/instrument.cpp
   src/nodes/drive_node.cpp
   src/nodes/comp_node.cpp
   src/nodes/octave_node.cpp
@@ -138,6 +140,7 @@ if(OPENAMP_BUILD_TESTS)
     tests/test_tuner.cpp
     tests/test_routing.cpp
     tests/test_tape.cpp
+    tests/test_keys.cpp
     $<TARGET_OBJECTS:openamp_rt_alloc>)
   target_link_libraries(openamp-tests PRIVATE openamp_core doctest::doctest)
   target_compile_definitions(openamp-tests PRIVATE

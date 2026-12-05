@@ -33,12 +33,25 @@ export const formatValue = (p: ParamDesc, v: number): string => {
       return `${v.toFixed(2)} s`
     case "%":
       return `${v.toFixed(0)}%`
+    case "note":
+      return noteName(v)
+    case "st": {
+      const k = Math.round(v)
+      return k === 0 ? "0 st" : `${k > 0 ? "+" : "−"}${Math.abs(k)} st`
+    }
     case "":
       // 0..1 (or a little past, like the tape echo's runaway Repeats) reads as a percentage.
       return p.max <= 1.101 && p.min >= 0 ? `${Math.round(v * 100)}%` : v.toFixed(2)
     default:
       return `${v.toFixed(2)} ${p.unit}`
   }
+}
+
+// MIDI note number as a name, middle C (60) = C4.
+const NOTE_NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+export const noteName = (v: number) => {
+  const k = Math.min(127, Math.max(0, Math.round(v)))
+  return `${NOTE_NAMES[k % 12]}${Math.floor(k / 12) - 1}`
 }
 
 // Meter width 0..100 % over -60..0 dBFS.

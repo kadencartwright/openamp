@@ -6,6 +6,7 @@
 #include "nodes/ir_node.h"
 #include "nodes/nam_node.h"
 #include "nodes/octave_node.h"
+#include "nodes/pad_node.h"
 #ifdef OPENAMP_WITH_LV2
 #include "nodes/lv2_node.h"
 #endif
@@ -33,6 +34,9 @@ constexpr TypeEntry kTypes[] = {
     {"drive", "Drive", "drive", "Overdrive pedal: transparent, mid boost or crunch voicing"},
     {"octave", "Poly octave", "pitch",
      "Polyphonic octave generator (POG2-style): -2, -1, dry, +1, +2 octave levels, attack swell, resonant filter, detune"},
+    {"pad", "Pad synth", "instrument",
+     "Worship pad played from a MIDI keyboard: detuned saws, sub and air layers, slow swell and long release, "
+     "moving filter; sustain pedal, expression pedal swells, mod wheel opens it"},
     {"nam", "NAM amp", "amp", "Neural Amp Modeler model (.nam: WaveNet, LSTM, ConvNet, Linear, A2 slimmable)"},
     {"ir", "Cabinet IR", "cab", "Impulse-response convolution (WAV)"},
     {"eq", "EQ", "tone", "Low cut, bass, mid, treble, high cut"},
@@ -46,7 +50,8 @@ constexpr TypeEntry kTypes[] = {
     {"ambient", "Ambient reverb", "time",
      "Huge diffused, modulated tails (port of the Cloud Seed algorithm by Ghost Note Audio, MIT)"},
 #ifdef OPENAMP_WITH_LV2
-    {"lv2", "LV2 plugin", "plugin", "Hosted LV2 plugin (audio + control ports)"},
+    {"lv2", "LV2 plugin", "plugin",
+     "Hosted LV2 plugin: effects, and instruments played from MIDI (with their presets)"},
 #endif
 };
 }  // namespace
@@ -56,7 +61,11 @@ json normalizeConfig(const std::string& type, const json& config) {
   if (type == "input" || type == "output" || type == "gain" || type == "gate" || type == "eq")
     return json{{"channels", channelsFrom(c, 1)}};
   if (type == "ir") return json{{"stereo", c.value("stereo", false)}};
-  if (type == "lv2") return json{{"uri", c.value("uri", "")}};
+  if (type == "lv2") {
+    json o{{"uri", c.value("uri", "")}};
+    if (c.contains("preset") && c["preset"].is_string()) o["preset"] = c["preset"];
+    return o;
+  }
   return json::object();
 }
 
@@ -77,10 +86,11 @@ std::shared_ptr<Node> createNode(const std::string& id, const std::string& type,
   else if (type == "chorus") n = std::make_shared<ChorusNode>(id);
   else if (type == "delay") n = std::make_shared<DelayNode>(id);
   else if (type == "tape") n = std::make_shared<TapeNode>(id);
+  else if (type == "pad") n = std::make_shared<PadNode>(id);
   else if (type == "reverb") n = std::make_shared<ReverbNode>(id);
   else if (type == "ambient") n = std::make_shared<AmbientReverbNode>(id);
 #ifdef OPENAMP_WITH_LV2
-  else if (type == "lv2") n = std::make_shared<Lv2Node>(id, c["uri"].get<std::string>());
+  else if (type == "lv2") n = std::make_shared<Lv2Node>(id, c["uri"].get<std::string>(), c.value("preset", ""));
 #endif
   else throw NodeError("unknown node type '" + type + "'");
   n->setStructuralConfig(c);

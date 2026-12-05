@@ -3,6 +3,7 @@
 // startup, and records telemetry (DSP time vs deadline, xruns, meters).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 
@@ -20,12 +21,6 @@ struct EngineConfig {
   float swapFadeMs = 6.f;        // fade-out + fade-in around a structural graph swap
   float startupMuteMs = 300.f;   // silence after the first graph arrives (prewarm / settle)
   float startupFadeMs = 200.f;   // then fade in
-};
-
-struct MidiEvent {
-  std::uint32_t frame;
-  std::uint8_t size;
-  std::uint8_t data[3];
 };
 
 class Engine {
@@ -69,6 +64,12 @@ class Engine {
   json tunerJson();  // non-RT; null when the tuner is off
   void noteXrun() noexcept { xruns_.fetch_add(1, std::memory_order_relaxed); }
   SpscQueue<MidiEvent>& midiIn() noexcept { return midi_; }
+  // Audio thread, before process(): MIDI for this period (frames within it, in
+  // order) to play the instruments. Dropped past kMaxRtMidi per period.
+  void addMidi(const MidiEvent& e) noexcept {
+    if (rtMidiCount_ < kMaxRtMidi) rtMidi_[std::size_t(rtMidiCount_++)] = e;
+  }
+  static constexpr int kMaxRtMidi = 512;
 
   struct Telemetry {
     std::uint64_t callbacks, frames, xruns, deadlineMisses, rtAllocs, swaps, badBlocks, generation;
@@ -114,6 +115,8 @@ class Engine {
   std::atomic<int> hostBlock_{0};
   std::array<std::atomic<std::uint64_t>, 6> hist_{};
   SpscQueue<MidiEvent> midi_{512};
+  std::array<MidiEvent, kMaxRtMidi> rtMidi_{}, rtBlockMidi_{};
+  int rtMidiCount_ = 0, rtMidiPos_ = 0;
 
   // Tuner
   std::atomic<bool> tunerOn_{false}, tunerMute_{false}, tunerResetPending_{false};

@@ -5,7 +5,7 @@ import type { RigState, Telemetry } from "../shared/protocol.ts"
 import { dbText, meterPct, sceneLetter } from "./format.ts"
 import type { H } from "./model.ts"
 import { ab, M } from "./model.ts"
-import { blockName, echoMs, liveScenes, sceneColor, sceneSummary, stageSwitches, typeColor } from "./rigInfo.ts"
+import { blockName, echoMs, liveScenes, nodeColor, sceneColor, sceneSummary, stageSwitches } from "./rigInfo.ts"
 import { tapNodeOf } from "./rigView.ts"
 import { TunerCard } from "./tuner.ts"
 
@@ -46,7 +46,7 @@ export const StageTab = (h: H, rig: RigState, t: Telemetry | null) => {
       h.div.class("stage-switches").attr("role", "group").attr("aria-label", "Footswitches").children(
         switches.map((n, i) =>
           h.button.key(n.id).class(`stage-fs${n.bypass ? "" : " on"}`)
-            .attr("style", `--c:${typeColor(n.type)}`)
+            .attr("style", `--c:${nodeColor(n)}`)
             .attr("aria-pressed", ab(!n.bypass))
             .attr("aria-label", `${n.bypass ? "Enable" : "Bypass"} ${n.id}`)
             .on("click", M.ToggledBypass({ node: n.id, bypass: !n.bypass }))

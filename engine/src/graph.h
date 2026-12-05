@@ -65,10 +65,14 @@ class CompiledGraph {
     bool bypassable = true;
     float bypassMix = 0.f;  // 0 = processed, 1 = bypassed (audio-thread state)
     float bypassStep = 0.f;
+    bool midi = false;       // an instrument: gets the block's MIDI
+    bool notesOff = false;   // allNotesOff() sent for the current bypass
+    int quietBlocks = 0;     // bypassed instrument: blocks its tail has been silent
+    int quietLimit = 1;      // ...how many make ~0.25 s
   };
 
-  // RT
-  void process(int n) noexcept;
+  // RT. `ev` / `count`: the block's MIDI (frames within the block), for instruments.
+  void process(int n, const MidiEvent* ev = nullptr, int count = 0) noexcept;
   float* inputChannel(int c) noexcept { return c < int(inputBufs_.size()) ? inputBufs_[c] : nullptr; }
   const float* outputChannel(int c) const noexcept { return c < int(outputBufs_.size()) ? outputBufs_[c] : nullptr; }
   int blockSize() const noexcept { return block_; }

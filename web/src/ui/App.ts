@@ -14,7 +14,7 @@ import { AppMessage, AppModel, ab, initialModel, M, rpc } from "./model.ts"
 import { cabAfter, PickerSheet, pickPlan } from "./picker.ts"
 import { hasTempo } from "../shared/graphOps.ts"
 import { libraryItemOf, RigTab, tapNodeOf, TopBar } from "./rigView.ts"
-import { rankIrs, captureOf, stageSwitches } from "./rigInfo.ts"
+import { rankIrs, captureOf, modePresets, stageSwitches } from "./rigInfo.ts"
 import {
   CommandLayers,
   ConnectionQuery,
@@ -238,10 +238,10 @@ const MidiTab = (h: H, rig: RigState) => {
 
 const PresetsSheet = (h: H, rig: RigState) =>
   h.div.class("sheet-body").children(
-    h.h2.children("Presets"),
-    rig.presets.length === 0 && h.p.class("hint").children("No saved presets yet."),
+    h.h2.children(rig.preset.mode === "keys" ? "Keys presets" : "Guitar presets"),
+    modePresets(rig).length === 0 && h.p.class("hint").children("No saved presets yet."),
     h.ul.class("library-list").children(
-      rig.presets.map((p) =>
+      modePresets(rig).map((p) =>
         h.li.key(p.id).class(p.id === rig.preset.id ? "current" : "").children(
           h.button.class("lib-main big").on("click", M.PressedLoadPreset({ id: p.id })).children(p.name),
           h.button.class("small danger").on("click", M.PressedDeletePreset({ id: p.id })).children("Delete")
@@ -250,7 +250,7 @@ const PresetsSheet = (h: H, rig: RigState) =>
     ),
     h.h3.children("New from template"),
     h.div.class("row wrap").children(
-      rig.templates.map((t) => h.button.key(t.id).on("click", M.PressedNewPreset({ template: t.id })).children(t.name))
+      rig.templates.filter((t) => t.mode === rig.preset.mode).map((t) => h.button.key(t.id).on("click", M.PressedNewPreset({ template: t.id })).children(t.name))
     )
   )
 
@@ -269,19 +269,45 @@ const SaveSheet = (h: H, rig: RigState, model: AppModel) =>
     )
   )
 
-const InsertSheet = (h: H, rig: RigState, model: AppModel) =>
-  h.div.class("sheet-body").children(
-    h.h2.children(`Add a block after ${model.selected ?? ""}`),
-    h.div.class("catalog").children(
-      rig.catalog.filter((c) => c.type !== "lv2").map((c) =>
-        h.button.key(c.type).class("catalog-item").on("click", M.PressedInsert({ type: c.type })).children(
+// Instruments (played from the MIDI keyboard) first in keys mode, last in guitar mode.
+const InsertSheet = (h: H, rig: RigState, model: AppModel) => {
+  const keys = rig.preset.mode === "keys"
+  const effects = rig.catalog.filter((c) => c.type !== "lv2" && c.category !== "instrument")
+  const instruments = [
+    ...rig.catalog.filter((c) => c.category === "instrument").map((c) =>
+      h.button.key(c.type).class("catalog-item instrument").on("click", M.PressedInsert({ type: c.type, uri: null })).children(
+        h.strong.children(c.label),
+        h.span.children(c.description)
+      )
+    ),
+    ...rig.instruments.map((i) =>
+      h.button.key(i.uri).class("catalog-item instrument").on("click", M.PressedInsert({ type: "lv2", uri: i.uri })).children(
+        h.strong.children(i.name),
+        h.span.children(`LV2 instrument · ${i.outputs === 1 ? "mono" : "stereo"}`)
+      )
+    )
+  ]
+  const instrumentPart = [
+    h.h3.key("h-inst").children("Instruments"),
+    h.p.key("p-inst").class("hint").children("Played from the MIDI keyboard; added alongside the other instruments."),
+    h.div.key("inst").class("catalog").children(instruments)
+  ]
+  const effectPart = model.selected !== null && [
+    h.h3.key("h-fx").children(`Effects after ${model.selected}`),
+    h.div.key("fx").class("catalog").children(
+      effects.map((c) =>
+        h.button.key(c.type).class("catalog-item").on("click", M.PressedInsert({ type: c.type, uri: null })).children(
           h.strong.children(c.label),
           h.span.children(c.description)
         )
       )
-    ),
-    h.p.class("hint").children("LV2 plugins: add them to a graph JSON with type \"lv2\" (see README); `openamp-ctl lv2_list` shows what is installed.")
+    )
+  ]
+  return h.div.class("sheet-body").children(
+    h.h2.children(keys ? "Add an instrument or effect" : `Add a block after ${model.selected ?? ""}`),
+    ...(keys ? [...instrumentPart, ...(effectPart || [])] : [...(effectPart || []), ...instrumentPart])
   )
+}
 
 const MoveSheet = (h: H, rig: RigState, model: AppModel) =>
   h.div.class("sheet-body").children(
@@ -409,10 +435,11 @@ export const AppNoDeps = Html.component({
       $.evolve({ sheet: null, selected: null, knobMenu: null, picker: null, drag: null }).run(rpc({ _tag: "LoadPreset", id })),
     PressedPresetStep: ($, { delta }) => {
       const rig = rigOf($.queries.rig)
-      if (!rig || rig.presets.length === 0) return $.model
-      const i = rig.presets.findIndex((p) => p.id === rig.preset.id)
-      const n = rig.presets.length
-      const next = rig.presets[i < 0 ? (delta > 0 ? 0 : n - 1) : (((i + delta) % n) + n) % n]!
+      const list = rig ? modePresets(rig) : []
+      if (!rig || list.length === 0) return $.model
+      const i = list.findIndex((p) => p.id === rig.preset.id)
+      const n = list.length
+      const next = list[i < 0 ? (delta > 0 ? 0 : n - 1) : (((i + delta) % n) + n) % n]!
       return next.id === rig.preset.id
         ? $.model
         : $.evolve({ selected: null, knobMenu: null, drag: null }).run(rpc({ _tag: "LoadPreset", id: next.id }))
@@ -423,10 +450,18 @@ export const AppNoDeps = Html.component({
     PressedSave: ($, { asNew }) =>
       $.evolve({ sheet: null }).run(rpc({ _tag: "SavePreset", name: $.model.presetName, asNew })),
     PressedDeletePreset: ($, { id }) => $.run(rpc({ _tag: "DeletePreset", id })),
-    PressedInsert: ($, { type }) =>
-      $.model.selected === null
-        ? $.evolve({ sheet: null })
-        : $.evolve({ sheet: null }).run(rpc({ _tag: "InsertNode", type, after: $.model.selected })),
+    PressedInsert: ($, { type, uri }) => {
+      // Instruments join the others wherever "+ Add" was pressed; anything
+      // else goes after the selected block.
+      const rig = rigOf($.queries.rig)
+      const after = $.model.selected ?? (type === "pad" || uri !== null ? rig?.graph?.nodes[0]?.id ?? null : null)
+      if (after === null) return $.evolve({ sheet: null })
+      return $.evolve({ sheet: null }).run(
+        rpc({ _tag: "InsertNode", type, after, ...(uri !== null ? { config: { uri } } : {}) })
+      )
+    },
+    PressedMode: ($, { mode }) =>
+      $.evolve({ sheet: null, selected: null, knobMenu: null, picker: null, drag: null }).run(rpc({ _tag: "SetMode", mode })),
     PressedMove: ($, { after }) =>
       $.model.selected === null
         ? $.evolve({ sheet: null })

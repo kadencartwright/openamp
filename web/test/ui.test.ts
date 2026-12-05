@@ -60,9 +60,10 @@ const rig: RigState = {
       { from: "reverb:1", to: "out:1" }
     ]
   },
-  preset: { id: "p1", name: "Crunch", dirty: true, scene: 0, scenes: ["A", "B", "C", "D"].map((name) => ({ name, params: {}, bypass: {} })) },
-  presets: [{ id: "p1", name: "Crunch", updated: "" }],
-  templates: [{ id: "default", name: "Default rig" }],
+  preset: { id: "p1", name: "Crunch", dirty: true, scene: 0, scenes: ["A", "B", "C", "D"].map((name) => ({ name, params: {}, bypass: {} })), mode: "guitar" },
+  presets: [{ id: "p1", name: "Crunch", updated: "" , mode: "guitar" }],
+  templates: [{ id: "default", name: "Default rig", mode: "guitar" }],
+  instruments: [],
   catalog: [
     { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
     { type: "reverb", label: "Stereo reverb", category: "time", description: "", params: [] },

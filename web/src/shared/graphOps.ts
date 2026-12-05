@@ -75,6 +75,42 @@ export const insertAfter = (
   return { ...graph, nodes, edges: dedupe([...kept, ...feeds, ...rewired]) }
 }
 
+// Adds an instrument (no audio inputs, played from MIDI) alongside the others:
+// its outputs feed what `like` (an instrument already in the rig) feeds, so
+// they mix; with none, what the input feeds (mono chains get both sides).
+export const addInstrument = (graph: Graph, node: GraphNode, nOut: number, like: string | null): Graph => {
+  if (graph.nodes.some((n) => n.id === node.id)) throw new GraphOpError(`node '${node.id}' already exists`)
+  const source = like ?? graph.nodes.find((n) => n.type === "input")?.id
+  if (!source) throw new GraphOpError("nowhere to connect the instrument")
+  const from = graph.edges.filter((e) => nodeOf(e.from) === source)
+  if (from.length === 0) throw new GraphOpError(`'${source}' feeds nothing: add a block after it first`)
+  const used = usedOutputs(graph, source)
+  // Output j takes the place of used port j; a mono instrument feeds every
+  // side, extra outputs wrap around.
+  const feeds: Array<GraphEdge> = []
+  for (let k = 0; k < Math.max(nOut, used.length); k++) {
+    const j = Math.min(k, nOut - 1), port = used[k % used.length]!
+    for (const e of from) if (portOf(e.from) === port) feeds.push({ from: portRef(node.id, j), to: e.to })
+  }
+  const at = graph.nodes.findIndex((n) => n.id === source)
+  const nodes = [...graph.nodes.slice(0, at + 1), node, ...graph.nodes.slice(at + 1)]
+  return { ...graph, nodes, edges: dedupe([...graph.edges, ...feeds]) }
+}
+
+// Which mode a rig is for: its own `meta.mode`, else keys if it has the
+// built-in pad or nothing listens to the input.
+export const modeOf = (graph: Graph): "guitar" | "keys" => {
+  const m = graph.meta?.mode
+  if (m === "keys" || m === "guitar") return m
+  if (graph.nodes.some((n) => n.type === "pad")) return "keys"
+  const input = graph.nodes.find((n) => n.type === "input")
+  return input && graph.nodes.length > 2 && !graph.edges.some((e) => nodeOf(e.from) === input.id) ? "keys" : "guitar"
+}
+
+// Blocks a MIDI keyboard plays.
+export const isInstrument = (n: { readonly type: string; readonly info?: unknown }) =>
+  n.type === "pad" || (n.type === "lv2" && (n.info as { instrument?: unknown } | null | undefined)?.instrument === true)
+
 // Removes a node and bridges its inputs straight to its outputs so the signal
 // keeps flowing (input i bridges to output i, extra outputs take the last).
 export const removeNode = (graph: Graph, id: string): Graph => {

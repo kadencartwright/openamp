@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "name": "Sunday P&W Keys",
+    "mode": "keys",
+    "description": "Keys rig for a worship set, played from a MIDI keyboard (sustain pedal, expression pedal and mod wheel work): grand piano (mda Piano), electric piano (mda EPiano), a warm swelling pad (built in) and a tonewheel organ (setBfree), layered by scene, into EQ, chorus, a dotted-eighth delay (tap tempo) and a big ambient reverb. Scenes: PNO (piano with the pad under it), PAD (pad swells, big ambient reverb), RHD (Rhodes with chorus, a little pad), ORG (organ, a little pad).",
+    "scenes": [
+      {
+        "name": "PNO",
+        "params": {"pad": {"level_db": -8, "attack_s": 1.2}, "delay": {"mix": 0.12}, "reverb": {"mix": 0.3, "decay_s": 5.0}},
+        "bypass": {"piano": false, "pad": false, "epiano": true, "organ": true, "chorus": true, "delay": false, "reverb": false}
+      },
+      {
+        "name": "PAD",
+        "params": {"pad": {"level_db": 0, "attack_s": 2.5}, "delay": {"mix": 0.2}, "reverb": {"mix": 0.5, "decay_s": 10.0}},
+        "bypass": {"piano": true, "pad": false, "epiano": true, "organ": true, "chorus": true, "delay": false, "reverb": false}
+      },
+      {
+        "name": "RHD",
+        "params": {"pad": {"level_db": -10, "attack_s": 1.5}, "delay": {"mix": 0.16}, "reverb": {"mix": 0.25, "decay_s": 4.0}},
+        "bypass": {"piano": true, "pad": false, "epiano": false, "organ": true, "chorus": false, "delay": false, "reverb": false}
+      },
+      {
+        "name": "ORG",
+        "params": {"pad": {"level_db": -12, "attack_s": 1.5}, "delay": {"mix": 0.0}, "reverb": {"mix": 0.22, "decay_s": 3.5}},
+        "bypass": {"piano": true, "pad": false, "epiano": true, "organ": false, "chorus": true, "delay": true, "reverb": false}
+      }
+    ]
+  },
+  "nodes": [
+    {"id": "in", "type": "input"},
+    {"id": "piano", "type": "lv2", "ui": {"label": "Piano"},
+     "config": {"uri": "http://drobilla.net/plugins/mda/Piano", "preset": "Concert Piano"},
+     "params": {"level_db": -9}},
+    {"id": "epiano", "type": "lv2", "ui": {"label": "Rhodes"},
+     "config": {"uri": "http://drobilla.net/plugins/mda/EPiano", "preset": "Default"},
+     "params": {"level_db": -6}, "bypass": true},
+    {"id": "pad", "type": "pad", "ui": {"label": "Pad"},
+     "params": {"level_db": -8, "attack_s": 1.2, "release_s": 4.0, "brightness_hz": 2200, "resonance": 0.15,
+                "detune": 0.35, "width": 0.85, "sub": 0.25, "air": 0.2, "movement": 0.35, "velocity": 0.25}},
+    {"id": "organ", "type": "lv2", "ui": {"label": "Organ"},
+     "config": {"uri": "http://gareus.org/oss/lv2/b_synth"},
+     "params": {"level_db": -6}, "bypass": true},
+    {"id": "eq", "type": "eq", "config": {"channels": 2}, "params": {"hpf_hz": 40, "lpf_hz": 16000}},
+    {"id": "chorus", "type": "chorus", "params": {"rate_hz": 0.6, "depth": 0.35, "delay_ms": 7, "mix": 0.4, "width": 1, "tone_hz": 9000}, "bypass": true},
+    {"id": "delay", "type": "delay", "params": {"sync": 2, "bpm": 72, "mix": 0.12, "feedback": 0.3, "tone_hz": 4000, "spread_ms": 15, "ping_pong": 0}},
+    {"id": "reverb", "type": "ambient", "params": {"mix": 0.3, "decay_s": 5.0, "size": 0.7, "diffusion": 0.8, "predelay_ms": 25, "mod_depth": 0.35, "mod_rate_hz": 0.3, "low_end": 0.45, "damping_hz": 7000, "lowcut_hz": 120}},
+    {"id": "out", "type": "output"}
+  ],
+  "edges": [
+    {"from": "piano:0", "to": "eq:0"}, {"from": "piano:1", "to": "eq:1"},
+    {"from": "epiano:0", "to": "eq:0"}, {"from": "epiano:1", "to": "eq:1"},
+    {"from": "pad:0", "to": "eq:0"}, {"from": "pad:1", "to": "eq:1"},
+    {"from": "organ:0", "to": "eq:0"}, {"from": "organ:1", "to": "eq:1"},
+    {"from": "eq:0", "to": "chorus:0"}, {"from": "eq:1", "to": "chorus:1"},
+    {"from": "chorus:0", "to": "delay:0"}, {"from": "chorus:1", "to": "delay:1"},
+    {"from": "delay:0", "to": "reverb:0"}, {"from": "delay:1", "to": "reverb:1"},
+    {"from": "reverb:0", "to": "out:0"}, {"from": "reverb:1", "to": "out:1"}
+  ]
+}

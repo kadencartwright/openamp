@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { Command, UiSchema } from "effect/ui"
 import type { Html } from "effect/ui/html"
 import type { Rpc } from "../shared/protocol.ts"
-import { AssetKind, MidiTarget as MidiTargetSchema, Rpc as RpcSchema } from "../shared/protocol.ts"
+import { AssetKind, MidiTarget as MidiTargetSchema, Mode as ModeSchema, Rpc as RpcSchema } from "../shared/protocol.ts"
 import { SendRpc } from "./services.ts"
 
 export const Tab = Schema.Literals(["rig", "library", "io", "midi", "stage"])
@@ -87,7 +87,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   UpdatedPresetName: { name: Schema.String },
   PressedSave: { asNew: Schema.Boolean },
   PressedDeletePreset: { id: Schema.String },
-  PressedInsert: { type: Schema.String },
+  PressedInsert: { type: Schema.String, uri: Schema.NullOr(Schema.String) },
+  PressedMode: { mode: ModeSchema },
   PressedMove: { after: Schema.String },
   PressedRemove: { node: Schema.String },
   PressedAssign: { node: Schema.String, item: Schema.NullOr(Schema.String) },

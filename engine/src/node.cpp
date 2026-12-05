@@ -60,6 +60,7 @@ void Node::setParam(int index, float value) noexcept {
   value = std::clamp(value, d.min, d.max);
   if (d.kind != ParamDesc::Kind::Continuous) value = std::round(value);
   values_[index].store(value, std::memory_order_relaxed);
+  onParam(index);
 }
 
 bool Node::setParam(const std::string& id, float value) noexcept {

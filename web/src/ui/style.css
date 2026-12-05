@@ -70,6 +70,9 @@ a { color: #8cc8ff; }
   background: linear-gradient(#141821, #10131a); border-bottom: 1px solid #1d222b;
   padding-top: max(8px, env(safe-area-inset-top));
 }
+.mode-toggle { flex: 0 0 auto; gap: 0; padding: 3px; border-radius: 13px; background: #181d27; flex-wrap: nowrap; }
+.mode-toggle button { min-height: 48px; min-width: 64px; padding: 0 12px; font-size: 14px; font-weight: 800; border: 0; background: transparent; color: #8a93a3; }
+.mode-toggle button.active { background: var(--accent); color: #111; }
 .preset-box { display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 13px; background: #181d27; flex: 0 1 300px; min-width: 200px; }
 .preset-box .arrow { min-width: 40px; padding: 0; font-size: 22px; color: #8a93a3; background: #1f2531; border: 0; }
 .preset-button { flex: 1 1 auto; min-width: 0; flex-direction: column; align-items: flex-start; gap: 0; border: 0; background: transparent; padding: 0 8px; line-height: 1.15; }
@@ -123,6 +126,8 @@ a { color: #8cc8ff; }
   background: radial-gradient(1200px 300px at 50% 0, #171c26, #0f1218);
 }
 .column { display: flex; flex-direction: column; gap: 10px; flex: none; }
+/* Four or more side by side (a keys rig's instruments): two across. */
+.column.grid2 { display: grid; grid-template-columns: repeat(2, 100px); }
 .wire { flex: 0 0 9px; height: 2px; background: #3a4252; align-self: center; }
 .wire.stereo { height: 6px; background: transparent; border-top: 2px solid #4a5366; border-bottom: 2px solid #4a5366; }
 .ped {
@@ -189,6 +194,8 @@ a { color: #8cc8ff; }
 .vm.clip { outline: 2px solid var(--bad); }
 .io-db { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .board-hint { text-align: center; margin: 22px 0; }
+.board-hint.row { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; }
+.board-hint.row .hint { margin: 0; }
 
 /* ---- editor */
 .editor { --c: var(--teal); margin-top: 12px; background: #121620; border: 1px solid #1d2330; border-radius: 16px; padding: 12px 16px 14px; }
@@ -219,6 +226,11 @@ a { color: #8cc8ff; }
 .switches { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 10px; }
 .switch { display: flex; align-items: center; gap: 10px; }
 .switch-label { color: var(--dim); font-size: 14px; }
+.switch select {
+  min-height: 44px; min-width: 200px; max-width: 320px; padding: 0 12px; font: inherit; font-size: 15px;
+  color: var(--text); background: #1b2029; border: 1px solid #2b3342; border-radius: 10px;
+}
+.catalog-item.instrument { border-color: color-mix(in srgb, #4fb3d9 45%, #2b3342); }
 .toggle.on { background: var(--ok); color: #111; border-color: var(--ok); }
 .segmented { display: flex; gap: 5px; flex-wrap: wrap; }
 .segmented button { min-height: 42px; font-size: 14px; }

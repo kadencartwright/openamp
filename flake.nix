@@ -101,13 +101,15 @@
               alsa-utils # aplay -l, amixer
               lilv # lv2ls, lv2info
               swh_lv2 # small LV2 plugin set used by tests
+              mda_lv2 # instruments (piano, electric piano, JX10 synth) used by tests and the keys rig
+              setbfree # tonewheel organ (needs the LV2 worker)
               python3
               sox
               socat
               jq
             ];
             OPENAMP_NAM_SRC = "${nam-core}";
-            LV2_PATH = "${pkgs.swh_lv2}/lib/lv2";
+            LV2_PATH = "${pkgs.swh_lv2}/lib/lv2:${pkgs.mda_lv2}/lib/lv2:${pkgs.setbfree}/lib/lv2";
             shellHook = ''
               echo "openamp dev shell: NAM core at $OPENAMP_NAM_SRC"
             '';

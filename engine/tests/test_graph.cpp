@@ -97,6 +97,8 @@ TEST_CASE("Every rig template builds with real assets and plays clean, finite au
     subst("${OPENAMP_MODEL_B}", model("A2.nam"));
     subst("${OPENAMP_MODEL}", model("wavenet.nam"));
     subst("${OPENAMP_IR}", ir);
+    // Keys rigs (played from MIDI, hosting LV2 instruments) have their own test.
+    if (json::parse(text)["meta"].value("mode", "guitar") == "keys") continue;
     Engine e(testConfig());
     REQUIRE_NOTHROW(e.graph().apply(json::parse(text)));
     // Everything on: worst case for level and CPU.
