@@ -28,7 +28,9 @@ namespace openamp {
 // 0.45·fs are left out (no aliasing).
 //
 // No added latency on the dry path; the octaves reach full level 6–12 ms
-// after a note starts (low E included), about like a hardware poly octave.
+// after a note starts (low E included). That is mostly the band filters
+// building up (two one-poles of ~8 ms each in the low range); wider bands would
+// speak faster but separate close chord notes less well.
 class OctaveNode final : public Node {
  public:
   static constexpr int kMaxBands = 96;
