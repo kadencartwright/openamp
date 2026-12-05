@@ -4,7 +4,10 @@
 
 #include <lilv/lilv.h>
 #include <lv2/atom/atom.h>
+#include <lv2/atom/forge.h>
 #include <lv2/atom/util.h>
+#include <lv2/patch/patch.h>
+#include <lv2/resize-port/resize-port.h>
 #include <lv2/buf-size/buf-size.h>
 #include <lv2/midi/midi.h>
 #include <lv2/presets/presets.h>
@@ -17,7 +20,9 @@
 #include <semaphore.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <set>
@@ -69,7 +74,7 @@ class Lv2Host {
 
   struct Classes {
     LilvNode *audio, *control, *input, *output, *atom, *cv, *toggled, *integer, *enumeration, *optional, *midiEvent,
-        *preset;
+        *preset, *minimumSize, *writable, *range, *path, *label, *scalePoint, *value;
   } c{};
 
  private:
@@ -88,6 +93,13 @@ class Lv2Host {
     c.optional = lilv_new_uri(world_, LV2_CORE__connectionOptional);
     c.midiEvent = lilv_new_uri(world_, LV2_MIDI__MidiEvent);
     c.preset = lilv_new_uri(world_, LV2_PRESETS__Preset);
+    c.minimumSize = lilv_new_uri(world_, LV2_RESIZE_PORT__minimumSize);
+    c.writable = lilv_new_uri(world_, LV2_PATCH__writable);
+    c.range = lilv_new_uri(world_, "http://www.w3.org/2000/01/rdf-schema#range");
+    c.path = lilv_new_uri(world_, LV2_ATOM__Path);
+    c.label = lilv_new_uri(world_, "http://www.w3.org/2000/01/rdf-schema#label");
+    c.scalePoint = lilv_new_uri(world_, LV2_CORE__scalePoint);
+    c.value = lilv_new_uri(world_, "http://www.w3.org/1999/02/22-rdf-syntax-ns#value");
   }
   LilvWorld* world_ = nullptr;
   std::mutex m_;
@@ -131,15 +143,56 @@ std::string analyse(const LilvPlugin* p, Lv2Node::PortMap& pm, std::vector<Param
           if (hi <= lo) hi = lo + 1.f;
           float d = std::isnan(defs[i]) ? lo : std::clamp(defs[i], lo, hi);
           ParamDesc pd = ParamDesc::cont(sym, name, "", lo, hi, d);
-          if (lilv_port_has_property(p, port, c.toggled)) pd.kind = ParamDesc::Kind::Toggle;
+          std::vector<float> values;
+          if (lilv_port_has_property(p, port, c.toggled)) {
+            pd.kind = ParamDesc::Kind::Toggle;
+          } else if (lilv_port_has_property(p, port, c.enumeration)) {
+            // A list of named values (e.g. "64 voices"): a choice; the
+            // plugin gets the value, the UI the index.
+            std::vector<std::pair<float, std::string>> pts;
+            // Read directly: lilv's own scale points skip a point whose label
+            // comes in several languages (sfizz's do).
+            if (LilvNodes* sp = lilv_port_get_value(p, port, c.scalePoint)) {
+              LILV_FOREACH(nodes, k, sp) {
+                const LilvNode* pt = lilv_nodes_get(sp, k);
+                LilvNode* v = lilv_world_get(H.world(), pt, c.value, nullptr);
+                LilvNode* l = lilv_world_get(H.world(), pt, c.label, nullptr);
+                if (v && l && (lilv_node_is_float(v) || lilv_node_is_int(v)))
+                  pts.emplace_back(lilv_node_as_float(v), lilv_node_as_string(l));
+                if (v) lilv_node_free(v);
+                if (l) lilv_node_free(l);
+              }
+              lilv_nodes_free(sp);
+            }
+            if (!pts.empty()) {
+              std::sort(pts.begin(), pts.end());
+              std::vector<std::string> labels;
+              std::size_t def = 0;
+              for (std::size_t k = 0; k < pts.size(); ++k) {
+                labels.push_back(pts[k].second);
+                values.push_back(pts[k].first);
+                if (std::fabs(pts[k].first - d) < std::fabs(pts[def].first - d)) def = k;
+              }
+              pd = ParamDesc::choice(sym, name, labels, int(def));
+            }
+          }
           params->push_back(pd);
+          pm.choiceValues.push_back(std::move(values));
         }
       } else {
         pm.controlOut.push_back(i);
+        pm.controlOutSymbols.emplace_back(lilv_node_as_string(lilv_port_get_symbol(p, port)));
       }
     } else if (lilv_port_is_a(p, port, c.atom)) {
       if (in && pm.midiIn < 0 && lilv_port_supports_event(p, port, c.midiEvent)) pm.midiIn = int(pm.atomIn.size());
       (in ? pm.atomIn : pm.atomOut).push_back(i);
+      // At least 32 KiB (hundreds of MIDI events per block), or what the plugin asks for.
+      std::size_t bytes = 32768;
+      if (LilvNodes* ms = lilv_port_get_value(p, port, c.minimumSize)) {
+        if (lilv_nodes_size(ms) > 0) bytes = std::max<std::size_t>(bytes, std::size_t(lilv_node_as_int(lilv_nodes_get_first(ms))));
+        lilv_nodes_free(ms);
+      }
+      (in ? pm.atomInBytes : pm.atomOutBytes).push_back(std::min<std::size_t>(bytes, 1u << 22));
     } else if (optional) {
       pm.optionalUnconnected.push_back(i);
     } else {
@@ -163,6 +216,26 @@ Lv2Node::Desc describePlugin(const std::string& uri) {
   const std::string r = analyse(d.plugin, d.ports, &d.params);
   if (!r.empty()) throw NodeError("LV2 plugin " + uri + " unsupported: " + r);
   const int nControl = int(d.params.size());
+  // Files the plugin can be told to load (patch:writable parameters of type
+  // atom:Path, e.g. sfizz's SFZ file). The one whose URI names "sfz" first.
+  if (LilvNodes* w = lilv_world_find_nodes(H.world(), lilv_plugin_get_uri(d.plugin), H.c.writable, nullptr)) {
+    LILV_FOREACH(nodes, i, w) {
+      const LilvNode* prm = lilv_nodes_get(w, i);
+      if (!lilv_world_ask(H.world(), prm, H.c.range, H.c.path)) continue;
+      LilvNode* lab = lilv_world_get(H.world(), prm, H.c.label, nullptr);
+      d.files.push_back({lilv_node_as_uri(prm), lab ? lilv_node_as_string(lab) : "File"});
+      if (lab) lilv_node_free(lab);
+    }
+    lilv_nodes_free(w);
+    // The instrument file first: one whose label or name says SFZ (sfizz
+    // also takes a Scala tuning file).
+    auto rank = [](const std::pair<std::string, std::string>& f) {
+      std::string name = f.first.substr(f.first.find_last_of("#:/") + 1) + " " + f.second;
+      for (auto& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      return name.find("sfz") != std::string::npos ? 0 : name.find("tuning") != std::string::npos ? 2 : 1;
+    };
+    std::stable_sort(d.files.begin(), d.files.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+  }
   if (d.ports.midiIn >= 0) {
     // Instruments: a level of their own (mixing a piano under a pad), then
     // the keyboard zone.
@@ -184,10 +257,11 @@ Lv2Node::Desc describePlugin(const std::string& uri) {
     preset.label = label && *label ? label : lilv_node_as_uri(pr);
     struct Ctx {
       const std::vector<ParamDesc>* params;
+      const std::vector<std::vector<float>>* choiceValues;
       int nControl;
       Lv2Node::Preset* out;
       LV2_URID f, d, i, l, b;
-    } ctx{&d.params, nControl, &preset, tFloat, tDouble, tInt, tLong, tBool};
+    } ctx{&d.params, &d.ports.choiceValues, nControl, &preset, tFloat, tDouble, tInt, tLong, tBool};
     lilv_state_emit_port_values(
         st,
         [](const char* sym, void* ud, const void* value, uint32_t size, uint32_t type) {
@@ -198,8 +272,17 @@ Lv2Node::Desc describePlugin(const std::string& uri) {
           else if ((type == c->i || type == c->b) && size == sizeof(int32_t)) v = float(*static_cast<const int32_t*>(value));
           else if (type == c->l && size == sizeof(int64_t)) v = float(*static_cast<const int64_t*>(value));
           else return;
-          for (int k = 0; k < c->nControl; ++k)
-            if ((*c->params)[std::size_t(k)].id == sym) c->out->values.emplace_back(k, v);
+          for (int k = 0; k < c->nControl; ++k) {
+            if ((*c->params)[std::size_t(k)].id != sym) continue;
+            const auto& vals = (*c->choiceValues)[std::size_t(k)];
+            if (!vals.empty()) {  // a value of a list: its index
+              std::size_t best = 0;
+              for (std::size_t j = 0; j < vals.size(); ++j)
+                if (std::fabs(vals[j] - v) < std::fabs(vals[best] - v)) best = j;
+              v = float(best);
+            }
+            c->out->values.emplace_back(k, v);
+          }
         },
         &ctx);
     lilv_state_free(st);
@@ -327,10 +410,10 @@ json lv2ListPlugins() {
   return out;
 }
 
-Lv2Node::Lv2Node(std::string id, const std::string& uri, const std::string& preset)
-    : Lv2Node(std::move(id), uri, describePlugin(uri), preset) {}
+Lv2Node::Lv2Node(std::string id, const std::string& uri, const std::string& preset, const std::string& file)
+    : Lv2Node(std::move(id), uri, describePlugin(uri), preset, file) {}
 
-Lv2Node::Lv2Node(std::string id, const std::string& uri, Desc d, const std::string& preset)
+Lv2Node::Lv2Node(std::string id, const std::string& uri, Desc d, const std::string& preset, const std::string& file)
     : Node(std::move(id), "lv2", int(d.ports.audioIn.size()), int(d.ports.audioOut.size()), d.params),
       uri_(uri),
       plugin_(d.plugin),
@@ -338,7 +421,15 @@ Lv2Node::Lv2Node(std::string id, const std::string& uri, Desc d, const std::stri
       presets_(std::move(d.presets)),
       presetParam_(d.presetParam),
       levelParam_(d.levelParam),
-      zone_(d.zoneParam) {
+      zone_(d.zoneParam),
+      file_(file) {
+  if (!file_.empty()) {
+    if (d.files.empty()) throw NodeError("LV2 plugin " + uri + " does not load files");
+    fileParam_ = d.files.front().first;
+    fileLabel_ = d.files.front().second;
+  } else if (!d.files.empty()) {
+    fileLabel_ = d.files.front().second;
+  }
   controlValues_.resize(ports_.controlIn.size());
   controlOutValues_.resize(ports_.controlOut.size());
   if (!preset.empty()) {
@@ -411,25 +502,55 @@ void Lv2Node::prepare(double sr, int maxBlock) {
     lilv_instance_connect_port(instance_, ports_.controlOut[k], &controlOutValues_[k]);
   atomBufs_.clear();
   const LV2_URID seq = H.map(LV2_ATOM__Sequence);
-  for (uint32_t idx : ports_.atomIn) {
-    atomBufs_.emplace_back(4096, 0);  // 32 KiB: hundreds of MIDI events per block
+  for (std::size_t k = 0; k < ports_.atomIn.size(); ++k) {
+    const uint32_t idx = ports_.atomIn[k];
+    atomBufs_.emplace_back((ports_.atomInBytes[k] + 7) / 8, 0);
     auto* s = reinterpret_cast<LV2_Atom_Sequence*>(atomBufs_.back().data());
     s->atom.type = seq;
     s->atom.size = sizeof(LV2_Atom_Sequence_Body);
     lilv_instance_connect_port(instance_, idx, s);
   }
-  for (uint32_t idx : ports_.atomOut) {
-    atomBufs_.emplace_back(4096, 0);
-    lilv_instance_connect_port(instance_, idx, atomBufs_.back().data());
+  for (std::size_t k = 0; k < ports_.atomOut.size(); ++k) {
+    atomBufs_.emplace_back((ports_.atomOutBytes[k] + 7) / 8, 0);
+    lilv_instance_connect_port(instance_, ports_.atomOut[k], atomBufs_.back().data());
   }
+  // The file to load (sfizz's SFZ): a patch:Set message, sent with the first block.
+  fileMsg_.clear();
+  if (!fileParam_.empty()) {
+    fileMsg_.assign((file_.size() + 256) / 8 + 1, 0);
+    LV2_Atom_Forge forge;
+    lv2_atom_forge_init(&forge, &H.mapFeature);
+    lv2_atom_forge_set_buffer(&forge, reinterpret_cast<uint8_t*>(fileMsg_.data()), fileMsg_.size() * 8);
+    LV2_Atom_Forge_Frame frame;
+    lv2_atom_forge_object(&forge, &frame, 0, H.map(LV2_PATCH__Set));
+    lv2_atom_forge_key(&forge, H.map(LV2_PATCH__property));
+    lv2_atom_forge_urid(&forge, H.map(fileParam_.c_str()));
+    lv2_atom_forge_key(&forge, H.map(LV2_PATCH__value));
+    lv2_atom_forge_path(&forge, file_.c_str(), uint32_t(file_.size()));
+    lv2_atom_forge_pop(&forge, &frame);
+  }
+  sendFile_ = !fileMsg_.empty();
   for (uint32_t idx : ports_.optionalUnconnected) lilv_instance_connect_port(instance_, idx, nullptr);
   lilv_instance_activate(instance_);
   active_ = true;
 }
 
 json Lv2Node::info() const {
-  return json{{"uri", uri_}, {"name", nodeStr(lilv_plugin_get_name(plugin_))}, {"instrument", ports_.midiIn >= 0},
-              {"presets", presets_.size()}};
+  json j{{"uri", uri_}, {"name", nodeStr(lilv_plugin_get_name(plugin_))}, {"instrument", ports_.midiIn >= 0},
+          {"presets", presets_.size()}};
+  if (!fileLabel_.empty()) {
+    std::error_code ec;
+    j["file_label"] = fileLabel_;  // this plugin loads a file (e.g. "SFZ file")
+    j["file"] = file_.empty() ? json() : json(file_);
+    if (!file_.empty()) j["file_found"] = std::filesystem::is_regular_file(file_, ec);
+  }
+  return j;
+}
+
+float Lv2Node::outputValue(const std::string& symbol) const noexcept {
+  for (std::size_t k = 0; k < ports_.controlOutSymbols.size(); ++k)
+    if (ports_.controlOutSymbols[k] == symbol) return controlOutValues_[k];
+  return std::nanf("");
 }
 
 void Lv2Node::midi(const MidiEvent* ev, int count) noexcept {
@@ -448,7 +569,11 @@ void Lv2Node::process(const float* const* in, float* const* out, int n) noexcept
     nPending_ = 0;
     return;
   }
-  for (std::size_t k = 0; k < controlValues_.size(); ++k) controlValues_[k] = param(int(k));
+  for (std::size_t k = 0; k < controlValues_.size(); ++k) {
+    const auto& vals = ports_.choiceValues[k];
+    const float v = param(int(k));
+    controlValues_[k] = vals.empty() ? v : vals[std::size_t(std::clamp(int(std::lround(v)), 0, int(vals.size()) - 1))];
+  }
   for (std::size_t k = 0; k < ports_.audioIn.size(); ++k)
     lilv_instance_connect_port(instance_, ports_.audioIn[k], const_cast<float*>(in[k] ? in[k] : zero_.data()));
   for (std::size_t k = 0; k < ports_.audioOut.size(); ++k) lilv_instance_connect_port(instance_, ports_.audioOut[k], out[k]);
@@ -460,8 +585,19 @@ void Lv2Node::process(const float* const* in, float* const* out, int n) noexcept
     s->atom.size = sizeof(LV2_Atom_Sequence_Body);
     s->body.unit = 0;
     s->body.pad = 0;
-    if (int(k) != ports_.midiIn) continue;
     const std::uint32_t capacity = std::uint32_t(atomBufs_[b].size() * sizeof(uint64_t) - sizeof(LV2_Atom));
+    if (k == 0 && sendFile_) {  // the plugin's (first) control input: load the file
+      const auto* msg = reinterpret_cast<const LV2_Atom*>(fileMsg_.data());
+      const std::uint32_t need = lv2_atom_pad_size(std::uint32_t(sizeof(LV2_Atom_Event) + msg->size));
+      if (s->atom.size + need <= capacity) {
+        auto* ae = lv2_atom_sequence_end(&s->body, s->atom.size);
+        ae->time.frames = 0;
+        std::memcpy(&ae->body, msg, sizeof(LV2_Atom) + msg->size);
+        s->atom.size += need;
+      }
+      sendFile_ = false;
+    }
+    if (int(k) != ports_.midiIn) continue;
     for (int e = 0; e < nPending_; ++e) {
       const MidiEvent& m = pendingMidi_[std::size_t(e)];
       const std::uint32_t need = lv2_atom_pad_size(std::uint32_t(sizeof(LV2_Atom_Event) + m.size));

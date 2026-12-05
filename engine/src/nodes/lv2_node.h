@@ -41,6 +41,8 @@ class MessageRing {
 //  - presets the plugin ships (LV2 presets of control values) as a "Preset"
 //    choice; config {"preset": "<label>"} picks one when the block is created;
 //  - the worker extension (background work, e.g. setBfree's organ);
+//  - a file to load (config {"file": ...}: sfizz's SFZ instrument);
+//  - lists of named values (lv2:enumeration) as choices;
 //  - atom outputs get scratch space.
 // Plugins requiring other features (state:mapPath, CV ports...) are rejected.
 class Lv2Node final : public Node {
@@ -49,7 +51,10 @@ class Lv2Node final : public Node {
     std::vector<uint32_t> audioIn, audioOut;
     std::vector<uint32_t> controlIn;  // parallel to the first params()
     std::vector<uint32_t> controlOut;
+    std::vector<std::string> controlOutSymbols;  // parallel to controlOut
     std::vector<uint32_t> atomIn, atomOut;
+    std::vector<std::size_t> atomInBytes, atomOutBytes;  // buffer sizes
+    std::vector<std::vector<float>> choiceValues;  // per controlIn: the values of a list, else empty
     std::vector<uint32_t> optionalUnconnected;
     int midiIn = -1;  // index into atomIn of the port taking MIDI, -1 if none
   };
@@ -61,11 +66,14 @@ class Lv2Node final : public Node {
     PortMap ports;
     std::vector<ParamDesc> params;
     std::vector<Preset> presets;
+    std::vector<std::pair<std::string, std::string>> files;  // writable file parameters: URI, label
     int presetParam = -1, zoneParam = -1, levelParam = -1;
     const LilvPlugin* plugin = nullptr;
   };
 
-  Lv2Node(std::string id, const std::string& uri, const std::string& preset = "");
+  // `file`: what the plugin should load (e.g. an .sfz for sfizz), sent as a
+  // patch:Set of its file parameter when it starts.
+  Lv2Node(std::string id, const std::string& uri, const std::string& preset = "", const std::string& file = "");
   ~Lv2Node() override;
   void prepare(double sr, int maxBlock) override;
   json info() const override;
@@ -73,12 +81,15 @@ class Lv2Node final : public Node {
   bool acceptsMidi() const noexcept override { return ports_.midiIn >= 0; }
   void midi(const MidiEvent* ev, int count) noexcept override;
   void allNotesOff() noexcept override;
+  // A value the plugin reports (an output control port, e.g. sfizz's
+  // num_regions once its SFZ has loaded); NaN if there is no such port.
+  float outputValue(const std::string& symbol) const noexcept;
 
  protected:
   void onParam(int index) noexcept override;
 
  private:
-  Lv2Node(std::string id, const std::string& uri, Desc d, const std::string& preset);
+  Lv2Node(std::string id, const std::string& uri, Desc d, const std::string& preset, const std::string& file);
   void stopWorker();
   void freeInstance();
 
@@ -89,6 +100,9 @@ class Lv2Node final : public Node {
   int presetParam_ = -1, levelParam_ = -1;
   Smoothed level_;
   MidiZone zone_;
+  std::string file_, fileParam_, fileLabel_;
+  std::vector<uint64_t> fileMsg_;  // the patch:Set atom
+  bool sendFile_ = false;
   std::vector<MidiEvent> pendingMidi_;  // capacity fixed in prepare
   int nPending_ = 0;
   LilvInstance* instance_ = nullptr;

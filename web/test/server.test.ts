@@ -31,6 +31,10 @@ describe("config", () => {
     expect(() => parseArgs(["--listen", "0.0.0.0"], {})).toThrow(/token-file/)
     expect(parseArgs(["--listen", "0.0.0.0", "--token-file", "/t"], {}).listen).toBe("0.0.0.0")
   })
+  it("looks for SFZ instruments in ~/Music/sfz unless told otherwise", () => {
+    expect(base.sfzDirs).toEqual([path.join(os.homedir(), "Music", "sfz")])
+    expect(parseArgs(["--sfz-dir", "~/a", "--sfz-dir", "/b"], {}).sfzDirs).toEqual([path.join(os.homedir(), "a"), "/b"])
+  })
   it("rejects unknown options", () => {
     expect(() => parseArgs(["--lisen", "x"], {})).toThrow(/unknown option/)
   })

@@ -9,6 +9,7 @@
   gnugrep,
   mda_lv2,
   setbfree,
+  sfizz-ui,
   openamp,
 }:
 
@@ -31,7 +32,7 @@ runCommand "openamp-integration-test"
   }
   ''
     export HOME=$TMPDIR
-    export LV2_PATH=${mda_lv2}/lib/lv2:${setbfree}/lib/lv2 KEYS_REQUIRED=1
+    export LV2_PATH=${mda_lv2}/lib/lv2:${setbfree}/lib/lv2:${sfizz-ui}/lib/lv2 KEYS_REQUIRED=1
     ENGINE_BIN=${openamp}/bin \
     CONTROL=${openamp}/bin/openamp-control \
     GRAPHS=${openamp}/share/openamp/graphs \

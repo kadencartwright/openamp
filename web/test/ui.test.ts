@@ -64,6 +64,7 @@ const rig: RigState = {
   presets: [{ id: "p1", name: "Crunch", updated: "" , mode: "guitar" }],
   templates: [{ id: "default", name: "Default rig", mode: "guitar" }],
   instruments: [],
+  sfz: { dirs: ["/home/u/Music/sfz"], files: [] },
   catalog: [
     { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
     { type: "reverb", label: "Stereo reverb", category: "time", description: "", params: [] },

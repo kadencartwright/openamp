@@ -8,7 +8,7 @@ import { SendRpc } from "./services.ts"
 
 export const Tab = Schema.Literals(["rig", "library", "io", "midi", "stage"])
 export type Tab = typeof Tab.Type
-export const Sheet = Schema.Literals(["presets", "insert", "move", "save", "picker"])
+export const Sheet = Schema.Literals(["presets", "insert", "move", "save", "picker", "sfz"])
 export type Sheet = typeof Sheet.Type
 export const PickFilter = Schema.Literals(["all", "amp_cab", "amp", "pedal", "favourite"])
 
@@ -89,6 +89,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   PressedDeletePreset: { id: Schema.String },
   PressedInsert: { type: Schema.String, uri: Schema.NullOr(Schema.String) },
   PressedMode: { mode: ModeSchema },
+  PressedSfz: { file: Schema.String },
+  PressedRescanSfz: {},
   PressedMove: { after: Schema.String },
   PressedRemove: { node: Schema.String },
   PressedAssign: { node: Schema.String, item: Schema.NullOr(Schema.String) },

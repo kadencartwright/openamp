@@ -6,8 +6,9 @@
 # mapping, host buffer-size change -> automatic rebuild, RT allocation count,
 # control-service security checks, engine restart -> session restore,
 # remembered routing (re-routing, an unplugged client, a restart), keys mode
-# (the Sunday P&W Keys rig played from MIDI, then back to the guitar rig).
-# Keys mode needs the mda and setBfree LV2 plugins on LV2_PATH; set
+# (the Sunday P&W Keys rig played from MIDI, its piano from an SFZ in sfizz,
+# then back to the guitar rig).
+# Keys mode needs the mda, setBfree and sfizz LV2 plugins on LV2_PATH; set
 # KEYS_REQUIRED=1 to fail rather than skip without them.
 #
 # Usage (dev shell):  ENGINE_BIN=engine/build CONTROL="node web/src/server/main.ts" \
@@ -92,7 +93,7 @@ jack_lsp -c | grep -A2 '^openamp:out_2' | grep -q system:playback_2 || fail "out
 
 step "start control service"
 $CONTROL --engine-socket "$work/e.sock" --state-dir "$work/state" --port "$PORT" \
-  --graphs-dir "$GRAPHS" --ui-dir "$work/no-ui" >"$work/control.log" 2>&1 &
+  --graphs-dir "$GRAPHS" --ui-dir "$work/no-ui" --sfz-dir "$work/sfz" >"$work/control.log" 2>&1 &
 pids+=($!)
 waitfor 15 curl -fsS "http://127.0.0.1:$PORT/healthz" || fail "control service not up"
 waitfor 10 sh -c "curl -fsS http://127.0.0.1:$PORT/api/state | grep -q '\"id\":\"amp\"'" || fail "default rig not loaded"
@@ -177,6 +178,27 @@ if [ "$(state "any(i['uri'].endswith('mda/Piano') for i in s['instruments'])")" 
   waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"organ\"][\"peaks\"]) > 1e-3)')\" = True ]" ||
     fail "the organ (setBfree, LV2 worker) did not play: $(tele "t['nodes'].get('organ')")"
   [ "$(tele "t['rt_allocations']")" = 0 ] || fail "allocations on the audio thread in keys mode"
+  if [ "$(state "any(i['uri'] == 'http://sfztools.github.io/sfizz' for i in s['instruments'])")" = True ]; then
+    # An SFZ named like the Salamander grand appears in the SFZ folder: a new
+    # rig from the template plays it in sfizz instead of mda Piano.
+    mkdir -p "$work/sfz/Salamander/samples"
+    python3 -c 'import math,struct,sys,wave
+w=wave.open(sys.argv[1],"wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000)
+w.writeframes(b"".join(struct.pack("<h",int(12000*math.sin(2*math.pi*261.63*i/48000))) for i in range(48000)))' \
+      "$work/sfz/Salamander/samples/c4.wav"
+    printf '<region> sample=samples/c4.wav pitch_keycenter=60 loop_mode=one_shot\n' >"$work/sfz/Salamander/SalamanderGrandPiano-V3+20200602.sfz"
+    rpc '{"_tag":"ScanSfz"}' | grep -q '"ok":true' || fail "ScanSfz"
+    [ "$(state "[f['name'] for f in s['sfz']['files']]")" = "['Salamander Grand Piano V3']" ] || fail "SFZ not found: $(state "s['sfz']")"
+    tid=$(state "[t['id'] for t in s['templates'] if t['mode'] == 'keys'][0]")
+    rpc "{\"_tag\":\"NewPreset\",\"template\":\"$tid\",\"name\":\"Keys SFZ\"}" | grep -q '"ok":true' || fail "new keys rig"
+    sfz_piano() { [ "$(state "[(n['info'].get('file') or '').endswith('V3+20200602.sfz') and n['info'].get('file_found') for n in s['graph']['nodes'] if n['id'] == 'piano']")" = "[True]" ]; }
+    waitfor 5 sfz_piano || fail "the template did not take the SFZ piano: $(state "[n for n in s['graph']['nodes'] if n['id'] == 'piano']")"
+    waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"piano\"][\"peaks\"]) > 1e-3)')\" = True ]" ||
+      fail "the SFZ piano (sfizz) did not play from MIDI: $(tele "t['nodes'].get('piano')")"
+    [ "$(tele "t['rt_allocations']")" = 0 ] || fail "allocations on the audio thread with sfizz"
+  elif [ "${KEYS_REQUIRED:-0}" = 1 ]; then
+    fail "sfizz not on LV2_PATH"
+  fi
   rpc '{"_tag":"SetMode","mode":"guitar"}' | grep -q '"ok":true' || fail "switch to guitar"
   guitar_back() { [ "$(state "s['preset']['mode'], any(n['id'] == 'gain' for n in s['graph']['nodes'])")" = 'guitar True' ]; }
   waitfor 5 guitar_back ||

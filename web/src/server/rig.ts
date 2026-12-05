@@ -14,7 +14,9 @@ import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import {
   addInstrument,
+  applyPreferences,
   captureScene,
+  globMatch,
   defaultScenes,
   hasTempo,
   tapTempo,
@@ -25,6 +27,7 @@ import {
   moveAfter,
   removeNode,
   sceneBatch,
+  sfzName,
   specFromState,
   uniqueId,
   usedOutputs
@@ -197,6 +200,7 @@ export const makeRig = Effect.gen(function*() {
     { uri: string; name?: string; audio_in: number; audio_out: number; instrument?: boolean; supported?: boolean }
   > | null = null
   let instruments: Array<{ uri: string; name: string; outputs: number }> = []
+  let sfzFiles: Array<{ file: string; name: string }> = []
   const mode = (): Mode => session.mode ?? "guitar"
 
   const loadTemplates = Effect.promise(async (): Promise<Array<Template>> => {
@@ -254,6 +258,7 @@ export const makeRig = Effect.gen(function*() {
     presets,
     templates: templates.map(({ id, mode, name }) => ({ id, name, mode })),
     instruments,
+    sfz: { dirs: cfg.sfzDirs, files: sfzFiles },
     catalog,
     library,
     midi: { mappings, learning, last: lastMidi },
@@ -313,6 +318,44 @@ export const makeRig = Effect.gen(function*() {
       yield* refresh
     })
 
+  // SFZ instruments in the SFZ folders, 4 levels deep (an instrument's own
+  // folder inside a vendor folder inside the SFZ folder...). Sample folders
+  // are skipped quickly: only .sfz files are listed.
+  const scanSfz = Effect.promise(async () => {
+    const out: Array<{ file: string; name: string }> = []
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 4 || out.length >= 2000) return
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const e of entries) {
+        if (e.name.startsWith(".")) continue
+        const full = path.join(dir, e.name)
+        const isDir = e.isDirectory() || (e.isSymbolicLink() && (await fs.stat(full).catch(() => null))?.isDirectory())
+        if (isDir) await walk(full, depth + 1)
+        else if (/\.sfz$/i.test(e.name)) out.push({ file: full, name: sfzName(full) })
+      }
+    }
+    for (const d of cfg.sfzDirs) await walk(d, 1)
+    sfzFiles = out.sort((a, b) => a.name.localeCompare(b.name) || a.file.localeCompare(b.file))
+  })
+
+  // A template's preferred alternatives (meta.prefer): an LV2 plugin that is
+  // installed, with its file ("sfz:<pattern>": an SFZ instrument found in the
+  // SFZ folders) if it needs one.
+  const withPreferences = (g: Graph) =>
+    Effect.gen(function*() {
+      if (!g.meta?.prefer) return g
+      yield* scanSfz
+      return applyPreferences(g, (config) => {
+        if (typeof config.uri === "string" && !(lv2Cache ?? []).some((p) => p.uri === config.uri && p.supported !== false))
+          return null
+        if (typeof config.file !== "string") return config
+        if (!config.file.startsWith("sfz:")) return config
+        const pattern = config.file.slice(4)
+        const hit = sfzFiles.find((f) => globMatch(pattern, path.basename(f.file)))
+        return hit ? { ...config, file: hit.file } : null
+      })
+    })
+
   // Installed LV2 plugins (none if the engine was built without LV2).
   const loadLv2List = Effect.gen(function*() {
     if (!catalog.some((c) => c.type === "lv2")) return
@@ -327,6 +370,7 @@ export const makeRig = Effect.gen(function*() {
   const onConnected = Effect.gen(function*() {
     catalog = yield* decode(Schema.Array(P.CatalogEntry), yield* call("catalog"), "catalog")
     yield* loadLv2List
+    yield* scanSfz
     const status = (yield* call("status")) as { generation?: number }
     engineStatus = status
     const live = yield* liveSpec
@@ -477,7 +521,7 @@ export const makeRig = Effect.gen(function*() {
   const fromTemplate = (t: Template, name: string) =>
     Effect.gen(function*() {
       const switched = leaveFor(t.mode)
-      yield* applyGraph(t.graph)
+      yield* applyGraph(yield* withPreferences(t.graph))
       yield* switched
       session.presetId = null
       session.name = name.trim() || t.name
@@ -838,6 +882,19 @@ export const makeRig = Effect.gen(function*() {
         }
         case "SetMode":
           return yield* setMode(req.mode)
+        case "ScanSfz":
+          yield* scanSfz
+          return yield* publish
+        case "SetNodeFile": {
+          // Only files the scan found: the UI can't make the engine open anything else.
+          yield* scanSfz
+          if (!sfzFiles.some((f) => f.file === req.file)) return yield* fail("not an SFZ instrument in the SFZ folders")
+          if (!nodeState(req.node)) return yield* fail(`no node '${req.node}'`)
+          return yield* graphOp((g) => ({
+            ...g,
+            nodes: g.nodes.map((n) => (n.id === req.node ? { ...n, config: { ...n.config, file: req.file } } : n))
+          }))
+        }
         case "SavePreset":
           return yield* savePreset(req.name, req.asNew)
         case "DeletePreset": {

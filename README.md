@@ -103,7 +103,8 @@ input only sees committed files.
      realtime.enable = true;                 # rtkit + @audio rtprio/memlock limits
      realtime.specialisation = false;        # optional "openamp-live" boot entry (see below)
      # engine.connectMidi = [ "@hardware" ];      # every USB MIDI keyboard/controller (default)
-     # engine.lv2Plugins = with pkgs; [ mda_lv2 setbfree ];  # keys-mode instruments (default)
+     # engine.lv2Plugins = with pkgs; [ mda_lv2 setbfree sfizz-ui ];  # keys-mode instruments (default)
+     # control.sfzDirs = [ "~/Music/sfz" ];          # where SFZ instruments are found (default)
      # engine.march = "x86-64-v3";                # local rebuild with AVX2/FMA
    };
    ```
@@ -386,7 +387,7 @@ The Sunday P&W Keys rig: four instruments, mixed into one stereo chain.
 
 | block | what | default |
 |---|---|---|
-| Piano | mda Piano (LV2), preset "Concert Piano" | on |
+| Piano | the Salamander Grand Piano in sfizz if it is in your SFZ folder ([below](#a-real-grand-piano-salamander-in-sfizz)), else mda Piano (LV2), preset "Concert Piano" | on |
 | Rhodes | mda ePiano (LV2) | off |
 | Pad | OpenAmp's own pad synth: five detuned saws per voice, a sub and an "air" octave, two-stage filter that drifts, slow swell, long release, 16 voices | on, under the piano |
 | Organ | setBfree tonewheel organ (LV2) | off |
@@ -418,18 +419,51 @@ out over its release instead of being cut.
 **+ Add instrument** (under the board in keys mode, or **+ Add after** in any
 block's editor) lists the pad and the LV2 instruments the engine can load. A
 new instrument joins the others and feeds the same chain. The engine finds
-LV2 plugins from `engine.lv2Plugins` (default `mda_lv2` and `setbfree`,
-both in nixpkgs), `~/.lv2` and the system and user profiles.
+LV2 plugins from `engine.lv2Plugins` (default `mda_lv2`, `setbfree` and
+`sfizz-ui`, all in nixpkgs), `~/.lv2` and the system and user profiles.
 
 **Footswitches in keys mode.** Scenes, block switches and tap tempo map in
 the MIDI tab as for guitar. A mapping on a **note** message also fires when
 you play that note on the keyboard, so map footswitches to CC or program
 change messages (or give the controller its own MIDI channel).
 
-**Better piano.** mda Piano is a small sampled piano: fine in a mix, plain on
-its own. A large multi-sampled grand (for example the free Salamander Grand
-Piano, CC-BY) needs an SFZ player plugin; the nixpkgs sfizz build ships no LV2
-plugin, so that is not wired up yet.
+### A real grand piano: Salamander in sfizz
+
+mda Piano is a small sampled piano: fine in a mix, plain on its own. The
+engine also hosts **sfizz** (the SFZ sampler, `sfizz-ui` in nixpkgs), which
+plays multi-sampled instruments streamed from disk. The free **Salamander
+Grand Piano** (a Yamaha C5, 16 velocity layers, CC BY 3.0 by Alexander
+Holm) is the one to get. Sample libraries are not in the repo or the Nix
+store: download it once yourself.
+
+```sh
+mkdir -p ~/Music/sfz && cd ~/Music/sfz
+curl -LO 'https://freepats.zenvoid.org/Piano/SalamanderGrandPiano/SalamanderGrandPiano-SFZ+FLAC-V3+20200602.tar.gz'   # 707 MiB
+tar xzf SalamanderGrandPiano-SFZ+FLAC-V3+20200602.tar.gz && rm SalamanderGrandPiano-SFZ+FLAC-V3+20200602.tar.gz
+```
+
+(48 kHz / 24-bit FLAC, about 1.2 GB unpacked. Other versions are on
+[freepats](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html).)
+
+- **New keys rigs** made from the Sunday P&W Keys template take the
+  Salamander for their Piano block when it is in the SFZ folder, at Level
+  0 dB (it comes out as loud as the other instruments). A rig you already
+  saved keeps mda Piano: make it again with Presets → New from template, or
+  change the block as below.
+- **Any sfizz block:** + Add instrument → sfizz, then in its editor **Choose
+  SFZ…** lists every `.sfz` in the SFZ folders (`control.sfzDirs`, default
+  `~/Music/sfz`, searched 4 levels deep; **Rescan** after adding files). The
+  tile shows the instrument's name, or "file missing" if it was moved. The
+  Salamander folder has two: the original and a "Retuned" version (by
+  Markus Fiedler); try both.
+- sfizz's own controls are knobs and lists: Polyphony (default 64 voices),
+  Oversampling, Preload size, tuning. It reads the samples in the
+  background: the first notes after loading can be silent for a moment.
+
+Measured here with the FLAC Salamander: 641 samples, the SFZ parses in
+0.12 s; a C major chord at velocity 100 is −22.7 dBFS RMS (peak −4.6 dBFS)
+at Level 0 dB; 78 µs average and 343 µs worst DSP time per 64-frame block
+(1.33 ms at 48 kHz) on the dev box; no allocations on the audio thread.
 
 ## Ambient reverb (Cloud Seed)
 
@@ -590,7 +624,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `engine.connectInputs` | Scarlett input regex | default sources per engine input (the last-used routing wins); `~` prefix = regex, `\|` joins several |
 | `engine.connectOutputs` | Scarlett line outs 1/2 | default destinations per engine output (the last-used routing wins) |
 | `engine.connectMidi` | `[ "@hardware" ]` | MIDI sources (keyboards, foot controllers) for `midi_in`. Unlike audio, MIDI sources add up: every port the specs match, plus the ones you connected last time. `~regex` = every matching port; `@hardware` = every physical MIDI source except "Midi Through"; `[]` = only what you connect yourself |
-| `engine.lv2Plugins` | `with pkgs; [ mda_lv2 setbfree ]` | LV2 plugin packages the engine can host (keys-mode instruments); `~/.lv2` and the profiles are searched too |
+| `engine.lv2Plugins` | `with pkgs; [ mda_lv2 setbfree sfizz-ui ]` | LV2 plugin packages the engine can host (keys-mode instruments); `~/.lv2` and the profiles are searched too |
 | `engine.march` | `null` | build the engine with `-march=…` (e.g. `x86-64-v3`, `x86-64-v4`; local rebuild) |
 | `engine.extraArgs` | `[]` | extra `openamp-engine` flags |
 | `control.listen` | `"127.0.0.1"` | bind address; non-loopback requires `remoteAccess` + `tokenFile` (assertion) |
@@ -600,6 +634,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `control.allowHosts` | `[]` | extra accepted `Host:` names (DNS-rebinding protection) |
 | `control.openFirewall` | `false` | open `port` (only with `remoteAccess`; assertion) |
 | `control.publicUrl` | `null` | base URL for the TONE3000 OAuth redirect (default `http://localhost:<port>`) |
+| `control.sfzDirs` | `[ "~/Music/sfz" ]` | folders searched for SFZ instruments (sfizz's "Choose SFZ…"); `~` is the user's home |
 | `control.extraArgs` | `[]` | extra `openamp-control` flags |
 | `tone3000.clientIdFile` | `null` | your TONE3000 OAuth client id file; enables tone import |
 | `scarlett.enable` | `true` | default routing for a Scarlett 2i2 (3rd gen) |
@@ -696,7 +731,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (102 test cases / 2,621 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (104 test cases / 2,638 assertions, all passing, plus one that needs a sample library; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Remembered routing:** a never-routed port keeps its default; re-routing replaces the memory (also while the old device is unplugged); an unplugged device is kept, also beside a mirror; a deliberate disconnect is remembered, down to "nothing"; the file round-trips, and messy or broken files are cleaned up or ignored.
@@ -718,10 +753,11 @@ Coverage:
   - **Tuner:** open-string pitches from low B (61.7 Hz) to E5 at 44.1, 48 and 96 kHz, each with a weak fundamental (the usual octave-error trap), read to within 0.5 cent; a stiff string with sharp upper partials stays within 4 cents. Silence and loud noise give no note. Note names and cents (A4 = 440 Hz). A first frame alone, or a stray frame (octave slip, dropout), never reaches the display; a new note shows one frame later. The input tap keeps the newest samples in order across wrap-around and ignores audio from before the tuner went on. In the engine, tuner mode reports A2 −12 cents for a note tuned 12 cents flat, mutes the output without touching the user's mute, allocates nothing on the audio thread, and is audible again once off; at 96 kHz it reads low E +7 cents from the decimated copy.
   - **Pedal blocks:** Drive is level-compensated on a guitar signal, gains harmonics with drive, crunch is asymmetric (even harmonics), mid boost tilts toward the mids, and aliases sit about 40 dB below the signal. Chorus at mix 0 is transparent and makes a mono input stereo. Delay sync puts a dotted eighth at 100 BPM exactly at 450 ms. Every template in `engine/graphs` builds with real assets and plays finite audio within ±1.0 with all blocks on.
   - **Regression tests for the review findings:** graph handoff only at period boundaries, and only for plans that fit; invalid rebuild sizes; rebuild with a vanished asset; rejected graphs leave live parameters alone; NaN/Inf containment; bounded NAM normalisation.
-  - **Keys:** MIDI reaches instruments sample-accurately (a note at frame 200 of a 256-frame period with 64-frame blocks starts exactly there); switching an instrument off while a key is down rings the note out over its release with no step, then silence, and nothing hangs when it comes back. The MIDI zone keeps a note-off with its note when Transpose changes in between, filters channel and key range, and its all-notes-off ends what is held, then sustain and notes on every channel. The pad plays the note it is given (a semitone away is 25 dB down), chords, Transpose; Swell, Release, the sustain pedal and expression (level ∝ value²) do what they say; 20 notes on 16 voices steal without clicks; stereo; no allocations. The LV2 host: mda ePiano plays middle C from MIDI, presets load by name and through the Preset choice, Transpose and the key range apply; setBfree's organ starts through the LV2 worker and plays; no allocations. The Sunday P&W Keys template plays each instrument from MIDI with no allocations, peaks under −3 dBFS and every instrument within 6 dB of the others.
-  - **Interfaces:** LV2 hosting (swh plugins; mda and setBfree instruments). The control socket (commands, errors, 0600 permissions).
+  - **Keys:** MIDI reaches instruments sample-accurately (a note at frame 200 of a 256-frame period with 64-frame blocks starts exactly there); switching an instrument off while a key is down rings the note out over its release with no step, then silence, and nothing hangs when it comes back. The MIDI zone keeps a note-off with its note when Transpose changes in between, filters channel and key range, and its all-notes-off ends what is held, then sustain and notes on every channel. The pad plays the note it is given (a semitone away is 25 dB down), chords, Transpose; Swell, Release, the sustain pedal and expression (level ∝ value²) do what they say; 20 notes on 16 voices steal without clicks; stereo; no allocations. The LV2 host: mda ePiano plays middle C from MIDI, presets load by name and through the Preset choice, Transpose and the key range apply; setBfree's organ starts through the LV2 worker and plays; no allocations. sfizz loads an SFZ given as the block's file (a sample with its key centre on middle C, played as E4, comes out at the transposed pitch 25 dB above the others), its lists (Polyphony) are choices, a missing file is reported and a plugin that loads no files refuses one. With `OPENAMP_TEST_SFZ=<file.sfz>` a further test loads a real instrument and reports load time, level and DSP time (the Salamander numbers above). The Sunday P&W Keys template plays each instrument from MIDI with no allocations, peaks under −3 dBFS and every instrument within 6 dB of the others.
+  - **Interfaces:** LV2 hosting (swh plugins; mda, setBfree and sfizz instruments). The control socket (commands, errors, 0600 permissions).
   - **Stress:** a free-running audio thread against a control thread. It sweeps every parameter to its min/max, flaps bypass and mute, hot-swaps models and IRs, applies random structural graphs and rebuilds. One run came to ≈ 750k blocks, 51 structural swaps, 226 asset swaps and 13.9k parameter writes, with 0 RT allocations, no NaN/Inf, and |out| ≤ 1.0.
-- **Web** (82 tests):
+- **Web** (88 tests):
+  - **SFZ instruments:** names from file names ("Salamander Grand Piano V3"), the folder setting (`~` expanded, repeatable), patterns, a template taking its preferred instrument when the file is there and keeping its own when not; an sfizz tile shows the instrument, "no SFZ file" or "file missing"; Choose SFZ… lists the files and sends `SetNodeFile` for the block.
   - **Keys mode:** adding an instrument alongside the others (a mono one feeds both sides; the first one in a guitar rig goes where the input feeds); which mode a rig is for; note names (C4 = 60) and ±semitones; an instrument tile shows its preset ("Concert" on the Piano block) or its key range; the toggle sends `SetMode`; the preset arrows only step through the current mode's presets; no tuner button in keys mode; "+ Add instrument" lists the pad and the LV2 instruments; long choice lists (the 53 JX10 presets, the 17 MIDI channels) are drop-down lists.
   - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle; the tape echo's tile (echo time, heads or note value), its echo graph with several heads, tap tempo finding it and its tempo kept out of scenes, Repeats past 100 % shown as a percentage.
   - **Capture picker:** reading gear type, maker and calibration (clamped like the engine) from capture metadata; word search and filters; grouping by amp and maker; the IR suggestion for an amp-only capture; loading amp + IR as one `AssignAssets` step, switching a running Cabinet IR off for an amp + cab capture or "No IR", plain loads, favourites; the sheet's search, filters and the "no cab" explanation.
@@ -733,7 +769,7 @@ Coverage:
   - A chain edit and a parameter change through the UI API.
   - `AssignAssets` (the picker's one-step load) applies its switches and writes them into every scene (a scene change doesn't undo them), and rejects the whole request, changing nothing, if a block or library item is unknown (an engine failure part-way restores the files already swapped); `SetFavourite` refuses a missing item.
   - MIDI note → scene, with the MIDI source hot-plugged.
-  - Keys mode: the toggle creates and saves Sunday P&W Keys; the hot-plugged MIDI source plays the piano (mda) and, in the ORG scene, the organ (setBfree, through the LV2 worker) through JACK with no allocations; Guitar brings back the guitar rig with its inserted block.
+  - Keys mode: the toggle creates and saves Sunday P&W Keys; the hot-plugged MIDI source plays the piano (mda) and, in the ORG scene, the organ (setBfree, through the LV2 worker) through JACK with no allocations; with an SFZ named like the Salamander in the SFZ folder, a new rig from the template plays it in sfizz from MIDI, no allocations; Guitar brings back the guitar rig with its inserted block.
   - `jack_bufsize` 64→32 triggers an automatic rebuild, then 128 is served by sub-blocking.
   - `rt_allocations` stays 0.
   - The engine is killed and restarted, and the session (with the inserted block) is restored.
@@ -826,7 +862,7 @@ These cannot run without the laptop and the 2i2. Run them after installing.
 5. **Touch screen and MIDI foot controller.**
    - Operate the UI with fingers only, in fullscreen.
    - Map a footswitch with MIDI Learn. It is connected automatically (`@hardware`); `pw-jack jack_lsp -t | grep -B1 midi` lists the MIDI ports.
-   - Keys mode: plug in a USB keyboard, tap **Keys**, play. Check the sustain pedal on the pad, then each scene; switch a block off while holding a chord (it should ring out). Note the DSP load with the organ scene and the reverb tail.
+   - Keys mode: plug in a USB keyboard, tap **Keys**, play. Check the sustain pedal on the pad, then each scene; switch a block off while holding a chord (it should ring out). Note the DSP load with the organ scene and the reverb tail. With the Salamander downloaded: make a rig from the template, play fast, loud chords with the sustain pedal down for a while (sfizz streams from the SSD; listen for dropouts) and check the DSP load.
 6. **Block-size switching on hardware.** Use the I/O tab (32/64/128) or
    `pw-metadata … clock.force-quantum`. The engine must keep playing after a
    short fade.
@@ -902,6 +938,9 @@ The reviewer also checked these and found them sound:
   The copyright and permission notice is kept in
   `engine/src/nodes/ambient_node.cpp`. OpenAmp is not made or endorsed by
   Ghost Note Audio.
+
+- The Salamander Grand Piano (not included; you download it) is by Alexander
+  Holm, CC BY 3.0. sfizz is by the SFZ Tools team (BSD-2-Clause).
 
 ## Limitations
 

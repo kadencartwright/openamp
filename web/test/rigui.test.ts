@@ -15,6 +15,7 @@ import {
   filterItems,
   groupItems,
   initials,
+  blockFile,
   liveScenes,
   modePresets,
   rankIrs,
@@ -134,6 +135,7 @@ const rig: RigState = {
   presets: [{ id: "p0", name: "Early", updated: "" , mode: "guitar" }, { id: "p1", name: "Sunday AM", updated: "" , mode: "guitar" }, { id: "p2", name: "Evening", updated: "" , mode: "guitar" }],
   templates: [],
   instruments: [],
+  sfz: { dirs: ["/home/u/Music/sfz"], files: [] },
   catalog: [
     { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
     { type: "ir", label: "Cabinet IR", category: "cab", description: "", params: [] },
@@ -625,5 +627,49 @@ describe("keys mode", () => {
         .expect(HtmlLocator.role("combobox", { name: "lv2_preset" })).toExist()
         .expect(HtmlLocator.role("combobox", { name: "midi_channel" })).toExist()
         .expect(HtmlLocator.role("slider", { name: "transpose" })).toExist()
+    }))
+})
+
+describe("sfizz (SFZ instruments)", () => {
+  const grand = (file: string | null, found = true) =>
+    node("grand", "lv2", [p("volume", 0, { unit: "", min: -80, max: 6 })], {
+      inputs: 0,
+      outputs: 2,
+      info: { name: "sfizz", instrument: true, file_label: "SFZ file", file, ...(file ? { file_found: found } : {}) }
+    })
+  const file = "/home/u/Music/sfz/Salamander/SalamanderGrandPiano-V3+20200602.sfz"
+  const sfzRig: RigState = {
+    ...rig,
+    graph: { generation: 3, nodes: [grand(null)], edges: [] },
+    sfz: { dirs: ["/home/u/Music/sfz"], files: [{ file, name: "Salamander Grand Piano V3" }] }
+  }
+
+  it("the tile says which instrument is loaded, or that none is / the file is gone", () => {
+    assert.strictEqual(tileSubtitle(grand(file), rig), "Salamander Grand Piano V3")
+    assert.strictEqual(tileSubtitle(grand(null), rig), "no SFZ file")
+    assert.strictEqual(tileSubtitle(grand(file, false), rig), "file missing")
+    assert.isNull(blockFile(node("d", "delay", [])))
+  })
+
+  it.effect("choosing an SFZ sends it for the selected block", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, { ...loaded, rig: sfzRig })
+      s.send(AppMessage.SelectedNode({ id: "grand" }))
+      s.send(AppMessage.OpenedSheet({ sheet: "sfz" }))
+      s.send(AppMessage.PressedSfz({ file })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetNodeFile", node: "grand", file })
+      s.resolve(SendRpc, null)
+      assert.isNull(s.model.sheet)
+    }))
+
+  it.effect("the editor offers the SFZ list", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", sfzRig).loaded("telemetry", telemetry).loaded("connected", true)
+        .click(HtmlLocator.role("button", { name: "lv2 grand" }))
+        .expect(Locator.text("none loaded")).toExist()
+        .click(HtmlLocator.role("button", { name: "Choose SFZ…" }))
+        .expect(Locator.text("Salamander Grand Piano V3")).toExist()
     }))
 })

@@ -6,6 +6,7 @@ import { assetLabel, assetPath, dbText, delayTimeText, describeInfo, formatValue
 import type { AppModel, H } from "./model.ts"
 import { ab, M } from "./model.ts"
 import {
+  blockFile,
   blockName,
   captureOf,
   echoMs,
@@ -516,6 +517,7 @@ const SidePanel = (h: H, n: NodeState, rig: RigState, varying: Set<string>) => {
 export const Editor = (h: H, n: NodeState, model: AppModel, rig: RigState) => {
   const io = n.type === "input" || n.type === "output"
   const kind = n.type === "nam" ? "nam" : n.type === "ir" ? "ir" : null
+  const file = blockFile(n)
   const asset = assetLabel(n, rig.library)
   const varying = sceneVarying(liveScenes(rig), n.id)
   const knobs = n.params.filter((p) => p.kind === "continuous" && !(hasTempo(n.type) && p.id === "bpm"))
@@ -549,6 +551,14 @@ export const Editor = (h: H, n: NodeState, model: AppModel, rig: RigState) => {
             h.button.class("primary").on("click", M.OpenedPicker({ node: n.id }))
               .children(kind === "nam" ? "Choose capture…" : "Choose IR…"),
             asset && h.button.class("small").on("click", M.PressedAssign({ node: n.id, item: null })).children("Unload")
+          ),
+        file &&
+          h.div.class("asset-row").children(
+            h.span.class("dim").children(file.label),
+            h.strong.class(file.name && !file.missing ? "" : "warn").children(
+              file.missing ? `${file.name} (file missing)` : file.name ?? "none loaded"
+            ),
+            h.button.class("primary").on("click", M.OpenedSheet({ sheet: "sfz" })).children("Choose SFZ…")
           ),
         knobs.length > 0 && h.div.class("knobs").children(knobs.map((p) => Knob(h, n, p, model, varying.has(p.id)))),
         switches.length > 0 && h.div.class("switches").children(switches.map((p) => Switch(h, n, p, model))),

@@ -243,6 +243,11 @@ export const RigState = Schema.Struct({
   templates: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, mode: Mode })),
   // Installed LV2 instruments the engine can host ("+ Add" in keys mode).
   instruments: Schema.Array(Schema.Struct({ uri: Schema.String, name: Schema.String, outputs: Schema.Number })),
+  // SFZ instruments found in the SFZ folders (for sfizz blocks).
+  sfz: Schema.Struct({
+    dirs: Schema.Array(Schema.String),
+    files: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String }))
+  }),
   catalog: Schema.Array(CatalogEntry),
   library: Schema.Array(LibraryItem),
   midi: Schema.Struct({
@@ -272,6 +277,9 @@ export const Rpc = Schema.Union([
   Schema.TaggedStruct("SetBypass", { node: Schema.String, bypass: Schema.Boolean }),
   // Switch between guitar and keys: the other mode's rig is kept as it was.
   Schema.TaggedStruct("SetMode", { mode: Mode }),
+  // The file a block loads (an SFZ instrument for sfizz): one found by ScanSfz.
+  Schema.TaggedStruct("SetNodeFile", { node: Schema.String, file: Schema.String }),
+  Schema.TaggedStruct("ScanSfz", {}),
   Schema.TaggedStruct("Tap", { node: Schema.String }),
   Schema.TaggedStruct("Mute", { on: Schema.Boolean }),
   Schema.TaggedStruct("Tuner", { on: Schema.Boolean }),

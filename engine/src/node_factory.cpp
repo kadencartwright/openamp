@@ -64,6 +64,7 @@ json normalizeConfig(const std::string& type, const json& config) {
   if (type == "lv2") {
     json o{{"uri", c.value("uri", "")}};
     if (c.contains("preset") && c["preset"].is_string()) o["preset"] = c["preset"];
+    if (c.contains("file") && c["file"].is_string() && !c["file"].get<std::string>().empty()) o["file"] = c["file"];
     return o;
   }
   return json::object();
@@ -90,7 +91,7 @@ std::shared_ptr<Node> createNode(const std::string& id, const std::string& type,
   else if (type == "reverb") n = std::make_shared<ReverbNode>(id);
   else if (type == "ambient") n = std::make_shared<AmbientReverbNode>(id);
 #ifdef OPENAMP_WITH_LV2
-  else if (type == "lv2") n = std::make_shared<Lv2Node>(id, c["uri"].get<std::string>(), c.value("preset", ""));
+  else if (type == "lv2") n = std::make_shared<Lv2Node>(id, c["uri"].get<std::string>(), c.value("preset", ""), c.value("file", ""));
 #endif
   else throw NodeError("unknown node type '" + type + "'");
   n->setStructuralConfig(c);

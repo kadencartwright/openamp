@@ -103,6 +103,10 @@ let
     "--tone3000-client-id-file"
     (toString cfg.tone3000.clientIdFile)
   ]
+  ++ lib.concatMap (d: [
+    "--sfz-dir"
+    d
+  ]) cfg.control.sfzDirs
   ++ optionals (cfg.control.publicUrl != null) [
     "--public-url"
     cfg.control.publicUrl
@@ -294,13 +298,15 @@ in
         default = with pkgs; [
           mda_lv2
           setbfree
+          sfizz-ui
         ];
-        defaultText = literalExpression "with pkgs; [ mda_lv2 setbfree ]";
+        defaultText = literalExpression "with pkgs; [ mda_lv2 setbfree sfizz-ui ]";
         example = literalExpression "with pkgs; [ mda_lv2 setbfree x42-plugins ]";
         description = ''
           LV2 plugin packages the engine can host (the "+ Add" list): the
           instruments of the keys rig (mda Piano, EPiano and JX10 synth; the
-          setBfree tonewheel organ) by default. Plugins in ~/.lv2 and in the
+          setBfree tonewheel organ; the sfizz SFZ sampler, for sampled
+          instruments such as the Salamander grand piano) by default. Plugins in ~/.lv2 and in the
           system and user profiles are found as well.
         '';
       };
@@ -358,6 +364,20 @@ in
         type = types.nullOr types.str;
         default = null;
         description = "Base URL the browser uses (for the TONE3000 OAuth redirect). Default http://localhost:<port>.";
+      };
+      sfzDirs = mkOption {
+        type = types.listOf types.str;
+        default = [ "~/Music/sfz" ];
+        example = [
+          "~/Music/sfz"
+          "/srv/samples"
+        ];
+        description = ''
+          Folders searched (4 levels deep) for SFZ instruments, such as the
+          Salamander Grand Piano, offered by "Choose SFZ…" on an sfizz block.
+          `~` is the user's home. Sample libraries are large downloads you
+          put here yourself; nothing is fetched or stored in the Nix store.
+        '';
       };
       extraArgs = mkOption {
         type = types.listOf types.str;

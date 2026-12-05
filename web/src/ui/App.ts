@@ -309,6 +309,33 @@ const InsertSheet = (h: H, rig: RigState, model: AppModel) => {
   )
 }
 
+// SFZ instruments found in the SFZ folders, for the selected sfizz block.
+const SfzSheet = (h: H, rig: RigState, model: AppModel) => {
+  const n = rig.graph?.nodes.find((x) => x.id === model.selected)
+  const current = (n?.info as { file?: unknown } | undefined)?.file
+  return h.div.class("sheet-body").children(
+    h.h2.children(`SFZ instrument for ${model.selected ?? ""}`),
+    rig.sfz.files.length === 0
+      ? h.p.class("hint").children(
+        `No .sfz files found in ${rig.sfz.dirs.join(", ")}. Unpack an SFZ instrument (its .sfz file and its samples folder) there, then Rescan.`
+      )
+      : h.ul.class("library-list").children(
+        rig.sfz.files.map((f) =>
+          h.li.key(f.file).class(f.file === current ? "current" : "").children(
+            h.button.class("lib-main big").attr("title", f.file).on("click", M.PressedSfz({ file: f.file })).children(
+              h.strong.children(f.name),
+              h.span.class("dim").children(` ${f.file.split("/").slice(-2, -1)[0] ?? ""}`)
+            )
+          )
+        )
+      ),
+    h.div.class("row").children(
+      h.button.on("click", M.PressedRescanSfz()).children("Rescan"),
+      h.span.class("hint").children(`Looks in ${rig.sfz.dirs.join(", ")}`)
+    )
+  )
+}
+
 const MoveSheet = (h: H, rig: RigState, model: AppModel) =>
   h.div.class("sheet-body").children(
     h.h2.children(`Move ${model.selected ?? ""} after…`),
@@ -460,6 +487,11 @@ export const AppNoDeps = Html.component({
         rpc({ _tag: "InsertNode", type, after, ...(uri !== null ? { config: { uri } } : {}) })
       )
     },
+    PressedSfz: ($, { file }) =>
+      $.model.selected === null
+        ? $.evolve({ sheet: null })
+        : $.evolve({ sheet: null }).run(rpc({ _tag: "SetNodeFile", node: $.model.selected, file })),
+    PressedRescanSfz: ($) => $.run(rpc({ _tag: "ScanSfz" })),
     PressedMode: ($, { mode }) =>
       $.evolve({ sheet: null, selected: null, knobMenu: null, picker: null, drag: null }).run(rpc({ _tag: "SetMode", mode })),
     PressedMove: ($, { after }) =>
@@ -634,6 +666,8 @@ export const AppNoDeps = Html.component({
                 ? InsertSheet(h, rig, model)
                 : model.sheet === "picker" && model.picker
                 ? PickerSheet(h, rig, model.picker)
+                : model.sheet === "sfz"
+                ? SfzSheet(h, rig, model)
                 : MoveSheet(h, rig, model)
             )
         )

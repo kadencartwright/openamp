@@ -11,6 +11,8 @@ export interface ServerConfig {
   readonly stateDir: string
   readonly uiDir: string
   readonly graphsDir: string
+  // Where SFZ instruments (sampled pianos etc. for the sfizz plugin) are looked for.
+  readonly sfzDirs: ReadonlyArray<string>
   readonly allowHosts: ReadonlyArray<string>
   readonly tokenFile: string | null // required for any non-loopback access
   readonly tone3000ClientIdFile: string | null
@@ -36,6 +38,8 @@ const usage = `openamp-control [options]
                          ($OPENAMP_STATE_DIR, default $XDG_STATE_HOME/openamp)
   --ui-dir DIR           built web UI             ($OPENAMP_UI_DIR)
   --graphs-dir DIR       rig templates            ($OPENAMP_GRAPHS_DIR)
+  --sfz-dir DIR          where SFZ instruments are (repeatable; default
+                         ~/Music/sfz). Searched 4 folders deep.
   --allow-host NAME      extra accepted Host header (repeatable; e.g. the
                          laptop's LAN name when remote access is enabled)
   --token-file FILE      shared secret for remote clients. Required when
@@ -67,6 +71,7 @@ export const parseArgs = (argv: ReadonlyArray<string>, env: NodeJS.ProcessEnv = 
     "state-dir",
     "ui-dir",
     "graphs-dir",
+    "sfz-dir",
     "allow-host",
     "token-file",
     "tone3000-client-id-file",
@@ -97,6 +102,9 @@ export const parseArgs = (argv: ReadonlyArray<string>, env: NodeJS.ProcessEnv = 
     stateDir,
     uiDir: one("ui-dir") ?? env.OPENAMP_UI_DIR ?? path.resolve(here, "../../dist"),
     graphsDir: one("graphs-dir") ?? env.OPENAMP_GRAPHS_DIR ?? path.resolve(here, "../../../engine/graphs"),
+    sfzDirs: (opts.get("sfz-dir") ?? ["~/Music/sfz"]).map((d) =>
+      d === "~" ? os.homedir() : d.startsWith("~/") ? path.join(os.homedir(), d.slice(2)) : path.resolve(d)
+    ),
     allowHosts: opts.get("allow-host") ?? [],
     tokenFile,
     tone3000ClientIdFile: one("tone3000-client-id-file") ?? env.OPENAMP_TONE3000_CLIENT_ID_FILE ?? null,

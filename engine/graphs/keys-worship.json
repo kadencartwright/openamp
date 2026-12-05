@@ -2,7 +2,13 @@
   "meta": {
     "name": "Sunday P&W Keys",
     "mode": "keys",
-    "description": "Keys rig for a worship set, played from a MIDI keyboard (sustain pedal, expression pedal and mod wheel work): grand piano (mda Piano), electric piano (mda EPiano), a warm swelling pad (built in) and a tonewheel organ (setBfree), layered by scene, into EQ, chorus, a dotted-eighth delay (tap tempo) and a big ambient reverb. Scenes: PNO (piano with the pad under it), PAD (pad swells, big ambient reverb), RHD (Rhodes with chorus, a little pad), ORG (organ, a little pad).",
+    "prefer": {
+      "piano": [
+        {"config": {"uri": "http://sfztools.github.io/sfizz", "file": "sfz:SalamanderGrandPiano-*.sfz"}, "params": {"level_db": 0}},
+        {"config": {"uri": "http://sfztools.github.io/sfizz", "file": "sfz:*Salamander*Piano*.sfz"}, "params": {"level_db": 0}}
+      ]
+    },
+    "description": "Keys rig for a worship set, played from a MIDI keyboard (sustain pedal, expression pedal and mod wheel work): grand piano (the Salamander Grand Piano in sfizz if it is in the SFZ folder, else mda Piano), electric piano (mda EPiano), a warm swelling pad (built in) and a tonewheel organ (setBfree), layered by scene, into EQ, chorus, a dotted-eighth delay (tap tempo) and a big ambient reverb. Scenes: PNO (piano with the pad under it), PAD (pad swells, big ambient reverb), RHD (Rhodes with chorus, a little pad), ORG (organ, a little pad).",
     "scenes": [
       {
         "name": "PNO",

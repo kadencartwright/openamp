@@ -1,7 +1,13 @@
 #include "helpers.h"
 #include "node_factory.h"
+#ifdef OPENAMP_WITH_LV2
+#include "nodes/lv2_node.h"
+#endif
 
+#include <chrono>
+#include <filesystem>
 #include <fstream>
+#include <thread>
 #include <map>
 
 using namespace openamp;
@@ -188,5 +194,136 @@ TEST_CASE("Keys template (Sunday P&W Keys): every instrument plays from MIDI, ba
   double avg = 0;
   for (auto& [k, v] : level) avg += v / double(level.size());
   for (auto& [k, v] : level) CHECK_MESSAGE(std::fabs(v - avg) < 6.0, k << " " << v << " vs " << avg);
+}
+#endif
+
+#ifdef OPENAMP_WITH_LV2
+TEST_CASE("LV2 file loading: sfizz loads an SFZ instrument (worker), plays it at the right pitch; lists are choices") {
+  const char* uri = "http://sfztools.github.io/sfizz";
+  if (!lv2Has(uri)) {
+    MESSAGE("sfizz not on LV2_PATH; skipping");
+    return;
+  }
+  // An instrument: one 220 Hz sample on C4 (60). sfizz's built-in default
+  // (a sine at each key's own pitch) would play E4 at 329.6 Hz instead.
+  const auto dir = tmpDir() / "sfz";
+  std::filesystem::create_directories(dir);
+  AudioData a;
+  a.sampleRate = 48000;
+  a.channels = 1;
+  a.data.push_back(synthSine(48000, 3.0, 220.0, 0.5f));
+  writeAudioFile((dir / "tone.wav").string(), a);
+  std::ofstream(dir / "tone.sfz") << "<region> sample=tone.wav pitch_keycenter=60 ampeg_release=0.05\n";
+
+  auto n = createNode("grand", "lv2", json{{"uri", uri}, {"file", (dir / "tone.sfz").string()}});
+  CHECK(n->acceptsMidi());
+  CHECK(n->info()["file_label"] == "SFZ file");
+  CHECK(n->info()["file_found"] == true);
+  const auto& voices = n->params()[std::size_t(n->paramIndex("num_voices"))];
+  REQUIRE(voices.kind == ParamDesc::Kind::Choice);
+  REQUIRE(voices.choices.size() == 6);
+  CHECK(voices.choices[std::size_t(n->param(n->paramIndex("num_voices")))] == "64 voices");
+  n->prepare(48000, 64);
+  auto* sfz = dynamic_cast<Lv2Node*>(n.get());
+  REQUIRE(sfz != nullptr);
+  CHECK(sfz->outputValue("num_samples") == 0.f);  // until it runs
+  // Loading happens on the worker thread; then play E4 (64), about in real
+  // time (sfizz streams the rest of a sample from disk in the background).
+  std::vector<float> l(64), r(64), y;
+  long allocs = 0;
+  int loadedAt = -1;
+  for (int b = 0; b < 6000 && y.size() < 24000; ++b) {
+    std::vector<MidiEvent> ev;
+    // (Its built-in default sine has a region but no sample.)
+    if (loadedAt < 0 && sfz->outputValue("num_samples") >= 1.f) loadedAt = b;
+    if (loadedAt >= 0 && b == loadedAt + 40) ev.push_back(lvNote(0x90, 64, 100));
+    float* o[2] = {l.data(), r.data()};
+    rtalloc::reset();
+    {
+      RtScope rt;
+      n->midi(ev.data(), int(ev.size()));
+      n->process(nullptr, o, 64);
+    }
+    if (loadedAt >= 0 && b >= loadedAt + 40) {
+      allocs += long(rtalloc::count());
+      y.insert(y.end(), l.begin(), l.end());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(loadedAt >= 0);
+  REQUIRE(y.size() >= 24000);
+  MESSAGE("sfizz: loaded after " << loadedAt << " blocks; peak " << peak(y) << ", rms " << rms(y, 2400, 24000));
+  CHECK(allFinite(y));
+  CHECK(allocs == 0);
+  // 220 Hz * 2^(4/12): the sample, played 4 semitones up.
+  CHECK(toneDb(y, 277.18, 2400, 24000) - toneDb(y, 329.63, 2400, 24000) > 25.0);
+  CHECK(toneDb(y, 277.18, 2400, 24000) - toneDb(y, 220.0, 2400, 24000) > 25.0);
+  CHECK(toneDb(y, 277.18, 2400, 24000) > -30.0);
+
+  // A missing file: the block still builds (silent), and says so.
+  auto m = createNode("gone", "lv2", json{{"uri", uri}, {"file", (dir / "nope.sfz").string()}});
+  CHECK(m->info()["file_found"] == false);
+  // A plugin without file parameters refuses one.
+  CHECK_THROWS(createNode("x", "lv2", json{{"uri", "http://drobilla.net/plugins/mda/Piano"}, {"file", "/tmp/a.sfz"}}));
+}
+#endif
+
+#ifdef OPENAMP_WITH_LV2
+// Not run by default (the instrument is a 700 MB download):
+//   OPENAMP_TEST_SFZ=/path/to/SalamanderGrandPiano-V3+20200602.sfz openamp-tests -tc='*real SFZ*'
+TEST_CASE("sfizz with a real SFZ instrument (OPENAMP_TEST_SFZ): loads, chord level, DSP time") {
+  const char* path = std::getenv("OPENAMP_TEST_SFZ");
+  if (!path || !lv2Has("http://sfztools.github.io/sfizz")) {
+    MESSAGE("OPENAMP_TEST_SFZ not set (or no sfizz); skipping");
+    return;
+  }
+  auto n = createNode("grand", "lv2", json{{"uri", "http://sfztools.github.io/sfizz"}, {"file", path}});
+  auto* sfz = dynamic_cast<Lv2Node*>(n.get());
+  n->prepare(48000, 64);
+  std::vector<float> l(64), r(64), y;
+  const auto t0 = std::chrono::steady_clock::now();
+  int b = 0;
+  for (; b < 60000 && sfz->outputValue("num_samples") < 1.f; ++b) {
+    float* o[2] = {l.data(), r.data()};
+    n->process(nullptr, o, 64);
+    std::this_thread::sleep_for(std::chrono::microseconds(1333));
+  }
+  REQUIRE(sfz->outputValue("num_samples") >= 1.f);
+  MESSAGE("loaded " << sfz->outputValue("num_regions") << " regions / " << sfz->outputValue("num_samples") << " samples in "
+                    << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s");
+  for (int k = 0; k < 400; ++k) {  // let it settle
+    float* o[2] = {l.data(), r.data()};
+    n->process(nullptr, o, 64);
+    std::this_thread::sleep_for(std::chrono::microseconds(1333));
+  }
+  double worstUs = 0, sumUs = 0;
+  long allocs = 0;
+  for (int k = 0; k < 1500; ++k) {  // 2 s: a C major chord at velocity 100, held 1.5 s
+    std::vector<MidiEvent> ev;
+    if (k == 0)
+      for (int key : {48, 52, 55, 60}) ev.push_back(lvNote(0x90, key, 100));
+    if (k == 1125)
+      for (int key : {48, 52, 55, 60}) ev.push_back(lvNote(0x80, key, 0));
+    float* o[2] = {l.data(), r.data()};
+    rtalloc::reset();
+    const auto a = std::chrono::steady_clock::now();
+    {
+      RtScope rt;
+      n->midi(ev.data(), int(ev.size()));
+      n->process(nullptr, o, 64);
+    }
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count();
+    allocs += long(rtalloc::count());
+    worstUs = std::max(worstUs, us);
+    sumUs += us;
+    y.insert(y.end(), l.begin(), l.end());
+    std::this_thread::sleep_for(std::chrono::microseconds(1333));
+  }
+  MESSAGE("chord: " << 20.0 * std::log10(std::max(rms(y, 4800, 52800), 1e-9)) << " dBFS rms, peak "
+                    << 20.0 * std::log10(std::max<double>(peak(y), 1e-9)) << " dBFS; DSP avg " << sumUs / 1500 << " us, worst "
+                    << worstUs << " us (block 1333 us); allocations " << allocs);
+  CHECK(allFinite(y));
+  CHECK(rms(y, 4800, 52800) > 1e-3);
+  CHECK(allocs == 0);
 }
 #endif

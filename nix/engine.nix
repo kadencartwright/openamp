@@ -13,6 +13,7 @@
   swh_lv2,
   mda_lv2,
   setbfree,
+  sfizz-ui,
   nam-core,
 }:
 
@@ -44,6 +45,7 @@ stdenv.mkDerivation {
     swh_lv2
     mda_lv2
     setbfree
+    sfizz-ui
   ];
 
   cmakeFlags = [
@@ -58,7 +60,7 @@ stdenv.mkDerivation {
   # Tests use example .nam files shipped in the pinned NeuralAmpModelerCore sources
   # and the swh LV2 bundle for the plugin-host test.
   preCheck = ''
-    export LV2_PATH=${swh_lv2}/lib/lv2:${mda_lv2}/lib/lv2:${setbfree}/lib/lv2
+    export LV2_PATH=${swh_lv2}/lib/lv2:${mda_lv2}/lib/lv2:${setbfree}/lib/lv2:${sfizz-ui}/lib/lv2
   '';
   checkPhase = ''
     runHook preCheck

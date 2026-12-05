@@ -1,7 +1,7 @@
 // Pure helpers behind the pedalboard, capture picker and stage views: what a
 // pedal tile shows, which scenes change what, how captures group and filter.
 // Kept free of the view code so they are easy to test.
-import { captureScene, hasTempo, isInstrument } from "../shared/graphOps.ts"
+import { captureScene, hasTempo, isInstrument, sfzName } from "../shared/graphOps.ts"
 import type { CatalogEntry, GraphState, LibraryItem, NodeState, ParamDesc, RigState, Scene } from "../shared/protocol.ts"
 import { splitPort } from "../shared/protocol.ts"
 import { assetLabel, formatValue, typeLabel } from "./format.ts"
@@ -114,7 +114,17 @@ export const tileValues = (n: NodeState): Array<[string, string]> => {
 }
 
 // The second line of a tile ("transparent", "♪. sync", the capture name...).
+// A block that loads a file (sfizz: an SFZ instrument): what it says, what is loaded.
+export const blockFile = (n: NodeState) => {
+  const info = (n.info ?? {}) as { file_label?: unknown; file?: unknown; file_found?: unknown }
+  if (typeof info.file_label !== "string") return null
+  const file = typeof info.file === "string" ? info.file : null
+  return { label: info.file_label, file, name: file ? sfzName(file) : null, missing: file !== null && info.file_found === false }
+}
+
 export const tileSubtitle = (n: NodeState, rig: RigState): string => {
+  const f = blockFile(n)
+  if (f) return f.missing ? "file missing" : f.name ?? `no ${f.label}`
   if (isInstrument(n)) {
     // Its preset (LV2), else what part of the keyboard plays it.
     const pr = param(n, "lv2_preset")

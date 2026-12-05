@@ -285,3 +285,45 @@ export const tapTempo = (
   const bpm = Math.min(240, Math.max(40, Math.round((60000 / intervalMs) * 10) / 10))
   return { taps, intervalMs, bpm }
 }
+
+// ---------------------------------------------------------------- SFZ instruments
+
+// A readable name for an SFZ file: "SalamanderGrandPiano-V3+20200602.sfz" ->
+// "Salamander Grand Piano V3".
+export const sfzName = (file: string): string => {
+  const base = file.split("/").pop()!.replace(/\.sfz$/i, "").replace(/\+\d{6,}$/, "")
+  return base.replace(/[-_]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\s+/g, " ").trim() || base
+}
+
+// Does a file name match a pattern with * and ? (case-insensitive)?
+export const globMatch = (pattern: string, name: string): boolean => {
+  const re = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
+  return new RegExp(`^${re}$`, "i").test(name)
+}
+
+// A template node can name better alternatives, used when they are available:
+// meta.prefer = { "<node id>": [ { config, params } ] }. An alternative is
+// taken if `available(config)` says so (its plugin is installed, its file was
+// found: `resolve` returns the config to use, or null).
+export const applyPreferences = (
+  graph: Graph,
+  resolve: (config: Record<string, unknown>) => Record<string, unknown> | null
+): Graph => {
+  const prefer = graph.meta?.prefer
+  if (!prefer || typeof prefer !== "object") return graph
+  const { prefer: _, ...meta } = graph.meta!
+  return {
+    ...graph,
+    meta,
+    nodes: graph.nodes.map((n) => {
+      const alts = (prefer as Record<string, unknown>)[n.id]
+      if (!Array.isArray(alts)) return n
+      for (const alt of alts) {
+        const a = alt as { config?: Record<string, unknown>; params?: Record<string, number> }
+        const config = a.config ? resolve(a.config) : null
+        if (config) return { ...n, config, params: a.params ?? {} }
+      }
+      return n
+    })
+  }
+}

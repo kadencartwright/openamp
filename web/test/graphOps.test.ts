@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
   addInstrument,
+  applyPreferences,
+  globMatch,
+  sfzName,
   captureScene,
   GraphOpError,
   insertAfter,
@@ -291,5 +294,31 @@ describe("keys mode", () => {
     expect(isInstrument({ type: "lv2", info: { instrument: true } })).toBe(true)
     expect(isInstrument({ type: "lv2", info: { instrument: false } })).toBe(false)
     expect(isInstrument({ type: "delay" })).toBe(false)
+  })
+})
+
+describe("SFZ instruments", () => {
+  it("names SFZ files and matches patterns", () => {
+    expect(sfzName("/m/sfz/Salamander/SalamanderGrandPiano-V3+20200602.sfz")).toBe("Salamander Grand Piano V3")
+    expect(sfzName("/m/sfz/x/SalamanderGrandPianoRetuned-V3+20200602.sfz")).toBe("Salamander Grand Piano Retuned V3")
+    expect(sfzName("/m/upright_piano.sfz")).toBe("upright piano")
+    expect(globMatch("SalamanderGrandPiano-*.sfz", "SalamanderGrandPiano-V3+20200602.sfz")).toBe(true)
+    expect(globMatch("SalamanderGrandPiano-*.sfz", "SalamanderGrandPianoRetuned-V3+20200602.sfz")).toBe(false)
+    expect(globMatch("*salamander*.SFZ", "SalamanderGrandPianoV3.sfz")).toBe(true)
+    expect(globMatch("a.b", "axb")).toBe(false) // dots are literal
+  })
+
+  it("a template takes its preferred alternative when it is available", () => {
+    const g: Graph = {
+      meta: { name: "Keys", prefer: { piano: [{ config: { uri: "urn:sfizz", file: "sfz:Grand*.sfz" }, params: { level_db: 0 } }] } },
+      nodes: [{ id: "piano", type: "lv2", config: { uri: "urn:mda", preset: "Concert Piano" }, params: { level_db: -9 } }],
+      edges: []
+    }
+    const found = applyPreferences(g, (c) => ({ ...c, file: "/sfz/Grand.sfz" }))
+    expect(found.nodes[0]).toEqual({ id: "piano", type: "lv2", config: { uri: "urn:sfizz", file: "/sfz/Grand.sfz" }, params: { level_db: 0 } })
+    expect(found.meta).toEqual({ name: "Keys" })
+    const none = applyPreferences(g, () => null)
+    expect(none.nodes[0]!.config).toEqual({ uri: "urn:mda", preset: "Concert Piano" })
+    expect(none.meta?.prefer).toBeUndefined()
   })
 })
