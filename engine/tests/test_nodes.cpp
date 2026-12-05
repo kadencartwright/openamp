@@ -452,3 +452,76 @@ TEST_CASE("Octave: bends and vibrato glide through the bands without clicks") {
     CHECK(rms(y, 48000, 96000) > 0.5 * rms(x, 48000, 96000));
   }
 }
+
+namespace {
+struct Onset {
+  double audibleMs, fullMs, lowestDb;
+};
+// How soon a voice is audible (-10 dB) and full (-3 dB) after a note starts
+// (Dry off), and the lowest it dips after that (a crossfade gone wrong).
+// Times are to the centre of a one-period window of the octave.
+Onset onsetOf(const std::string& voice, double f, int fastMode) {
+  std::vector<float> e(48000, 0.f);
+  for (std::size_t i = 4800; i < e.size(); ++i) e[i] = 0.2f * float(std::sin(2.0 * M_PI * f * double(i - 4800) / 48000.0));
+  OctaveNode o("oct");
+  for (const char* id : {"sub2", "sub1", "dry", "up1", "up2"}) o.setParam(id, 0.f);
+  o.setParam(voice, 1.f);
+  o.setFastPathForTest(fastMode);
+  o.prepare(48000, 64);
+  auto y = runNode(o, {e})[0];
+  const double outHz = voice == "sub1" ? f / 2 : voice == "sub2" ? f / 4 : voice == "up1" ? f * 2 : f * 4;
+  const std::size_t win = std::size_t(48000 / outHz) + 1;
+  const double fin = rms(y, 30000, 48000);
+  auto reach = [&](double frac) {
+    std::size_t at = 4800;
+    while (at + win < 48000 && rms(y, at, at + win) < fin * frac) at += 24;
+    return (double(at + win / 2) - 4800.0) / 48.0;
+  };
+  const double full = reach(0.707);
+  double lowest = 1e9;
+  for (std::size_t at = std::size_t(4800 + full * 48 - win / 2); at + win < 30000; at += 24)
+    lowest = std::min(lowest, rms(y, at, at + win) / fin);
+  return {reach(0.316), full, dbOf(lowest)};
+}
+}  // namespace
+
+TEST_CASE("Octave: the fast path makes the octaves speak sooner, without dips, and leaves chords alone") {
+  for (std::string voice : {"sub1", "up1"})
+    for (double f : {196.0, 329.6, 659.3}) {
+      CAPTURE(voice);
+      CAPTURE(f);
+      const Onset fast = onsetOf(voice, f, 1), slow = onsetOf(voice, f, 0);
+      CHECK(fast.fullMs <= 10.0);
+      CHECK(fast.fullMs < slow.fullMs - 5.0);
+      CHECK(fast.lowestDb > -4.0);
+    }
+  // A held chord never brings the fast bank in: the same as the accurate bank alone.
+  const std::initializer_list<double> notes = {196.0, 246.9, 293.7};
+  auto x = chord(notes, 0.1f, 2.0);
+  std::vector<std::vector<float>> ys;
+  for (int mode : {0, 1}) {
+    OctaveNode o("oct");
+    for (const char* id : {"sub2", "dry", "up1", "up2"}) o.setParam(id, 0.f);
+    o.setParam("sub1", 1.f);
+    o.setFastPathForTest(mode);
+    o.prepare(48000, 64);
+    ys.push_back(runNode(o, {x})[0]);
+  }
+  for (double f : notes) {
+    CAPTURE(f);
+    CHECK(std::fabs(dbOf(toneLevel(ys[1], 24000, 32768, f / 2) / toneLevel(ys[0], 24000, 32768, f / 2))) < 0.5);
+  }
+}
+
+// Onset timing report (run with OCT_MEASURE=1; OCT_FASTMODE=0 for the
+// accurate bank alone).
+TEST_CASE("Octave onset timing (report)" * doctest::skip(std::getenv("OCT_MEASURE") == nullptr)) {
+  const int mode = std::getenv("OCT_FASTMODE") ? std::atoi(std::getenv("OCT_FASTMODE")) : 1;
+  for (std::string voice : {"sub1", "up1", "sub2", "up2"})
+    for (double f : {82.41, 110.0, 196.0, 329.6, 659.3}) {
+      if (voice == "sub2" && f < 150) continue;  // a 20-27 Hz sub needs a longer window than this
+      const Onset o = onsetOf(voice, f, mode);
+      MESSAGE(voice << " " << f << " Hz: audible " << o.audibleMs << " ms, full " << o.fullMs << " ms, lowest after "
+                    << o.lowestDb << " dB");
+    }
+}

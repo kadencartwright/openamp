@@ -27,30 +27,65 @@ namespace openamp {
 // peaks flicker or the octaves warble. Up-shifted partials that would pass
 // 0.45·fs are left out (no aliasing).
 //
-// No added latency on the dry path; the octaves reach full level 6–12 ms
-// after a note starts (low E included). That is mostly the band filters
-// building up (two one-poles of ~8 ms each in the low range); wider bands would
-// speak faster but separate close chord notes less well.
+// Two banks, for speed and for chords. Separating two notes Δf apart takes
+// about 1/Δf of listening, so narrow bands (good chords) are slow to speak.
+// A second, fast bank with wide bands runs alongside. While the accurate bank
+// has much less octave than the fast one (it hasn't caught up with a new
+// note yet), the octaves come from the fast bank; as it catches up they
+// crossfade back. A steady chord keeps the two level, so it stays accurate.
+// A sub-octave can come out in either of two polarities and each bank picks
+// its own, so the bank that is (nearly) silent in the mix keeps lining its
+// sub-octaves up with the audible one's: the crossfade doesn't dip.
+//
+// Measured (sine notes, Dry off, time to full level): −1 / +1 octaves in
+// 3.5–10 ms instead of 10–23 ms; +2 in 5–12 ms instead of 20–35 ms. The +2
+// can still dip 3–5 dB during the handover (it multiplies the banks' phase
+// differences by four), about 10 dB on low E. No added latency on the dry path.
 class OctaveNode final : public Node {
  public:
   static constexpr int kMaxBands = 96;
   explicit OctaveNode(std::string id);
   void prepare(double sr, int maxBlock) override;
   void process(const float* const* in, float* const* out, int n) noexcept override;
-  int bandsForTest() const noexcept { return bands_; }
+  int bandsForTest() const noexcept { return slow_.n; }
+  // Fast note-start path: 0 off, 1 normal, 2 always (to measure what it buys).
+  void setFastPathForTest(int mode) noexcept { fastMode_ = mode; }
+  float mixForTest() const noexcept { return mix_; }
 
- private:
   struct C {
     float re = 1.f, im = 0.f;
   };
+  // One filter bank and its partial tracking.
+  struct Bank {
+    struct Layout {
+      double linStep, linTop, ratio, top, bottom, ampSmoothMs, freqSmoothMs;
+    };
+    int n = 0;
+    // Per band: pole, the two stages' state, the partial estimate P, its unit
+    // phasor, the tracked half / quarter phasors, the smoothed phase advance.
+    std::array<C, kMaxBands> pole{}, s1{}, z{}, P{}, w{}, h{}, q{}, freq{};
+    std::array<float, kMaxBands> fc{}, gainIn{}, amp{}, up1Mask{}, up2Mask{};
+    std::array<int, kMaxBands> dir{}, peak{}, nearest{};  // nearest: band of the other bank
+    float ampSmooth = 0.f, freqSmooth = 0.f;
+    void prepare(double sr, const Layout& l);
+    void mapTo(const Bank& other);
+    void analyse(float s) noexcept;
+    void findPeaks() noexcept;
+    // Follow the peaks' half / quarter phases; if `align` is given, each peak
+    // also takes the polarity of the other bank's band at its frequency.
+    void track(const Bank* align) noexcept;
+    float synth(float g2, float g1, float u1, float u2) const noexcept;
+    void sanitize() noexcept;
+  };
+
+ private:
   void updateFilter() noexcept;
-  int bands_ = 0;
-  // Per band: pole, the two stages' state, the partial estimate P, its unit
-  // phasor, and the tracked half / quarter phasors.
-  std::array<C, kMaxBands> pole_{}, s1_{}, z_{}, P_{}, w_{}, h_{}, q_{}, freq_{};
-  std::array<float, kMaxBands> gainIn_{}, amp_{}, up1Mask_{}, up2Mask_{};
-  float ampSmooth_ = 0.f, freqSmooth_ = 0.f;
-  std::array<int, kMaxBands> dir_{}, peak_{};
+  Bank slow_, fast_;
+  int fastMode_ = 1;
+  // Note-start crossfade: 0 = accurate bank, 1 = fast bank; driven by the two
+  // banks' smoothed octave power.
+  float mix_ = 0.f, powSlow_ = 0.f, powFast_ = 0.f, powSmooth_ = 0.f;
+  float mixUp_ = 0.f, mixDown_ = 0.f;
   Smoothed sub2_, sub1_, dry_, up1_, up2_, level_, detune_;
   float envFast_ = 0.f, envSlow_ = 0.f;
   float lastCut_ = -1.f, lastQ_ = -1.f;

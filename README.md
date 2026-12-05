@@ -199,9 +199,15 @@ State (presets, imported models/IRs, MIDI map, session) lives in
     **Level** sets the output.
   - Chords work: the input is split into about a band per semitone, and every
     partial of every note gets its own octave. Bends and vibrato move between
-    bands smoothly. The octaves reach full level 6–12 ms after a note starts
-    (low E included); the dry signal has no added latency.
-  - About 7 % of the audio budget at 128-frame blocks (Ryzen 9 8945HS).
+    bands smoothly. The dry signal has no added latency.
+  - Note starts: telling close notes apart takes time (about 1 / their
+    frequency gap), so a second, fast filter bank with wide bands plays each
+    new note's octaves until the accurate one catches up, then hands back.
+    Time to full level (Dry off): −1 / +1 octave 3.5–10 ms (10–23 ms without
+    the fast bank), +2 octave 5–12 ms (20–35 ms). A held chord never brings
+    the fast bank in. The +2 octave can dip 3–5 dB as it hands back (about
+    10 dB on low E).
+  - About 10 % of the audio budget at 128-frame blocks (Ryzen 9 8945HS).
 - **NAM amp block, phase invert:** **Phase invert** flips the block's output
   polarity (a red **Ø** on its tile shows it is on). Use it to line up two amp
   captures in a stereo rig when one model inverts and the other doesn't: if the
@@ -586,7 +592,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (82 test cases / 2,464 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (83 test cases / 2,485 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Signal correctness:**
@@ -598,7 +604,7 @@ Coverage:
     - The delay and the output safety clipper behave as specified.
   - **Deterministic reference render** against `engine/tests/data/ref_fx.wav`.
   - **NAM at other engine rates:** on a 44.1 kHz engine a 48 kHz capture runs at 48 kHz behind the Lanczos resampler (27 samples of latency); its output matches the offline-resampled 48 kHz reference (correlation 0.992, against 0.932 running the model unresampled at 44.1 kHz), and every upstream example model runs allocation-free at 44.1 kHz. At the model's own rate there is no resampler.
-  - **Poly octave:** on notes from low E to E6 each voice (−2, −1, +1, +2) puts the note where it belongs within 4 dB of its level with the played pitch 20 dB down; a G major triad comes out an octave down (and up) with each note within 5 dB; a bend with vibrato across several bands has no clicks in any voice; Dry alone is the input exactly; Attack swells the octaves in; no allocations.
+  - **Poly octave:** on notes from low E to E6 each voice (−2, −1, +1, +2) puts the note where it belongs within 4 dB of its level with the played pitch 20 dB down; a G major triad comes out an octave down (and up) with each note within 5 dB; a bend with vibrato across several bands has no clicks in any voice; the fast note-start bank gets the −1 / +1 octaves to full level within 10 ms (at least 5 ms sooner than without it) with no dip deeper than 4 dB, and leaves a held chord exactly as the accurate bank has it; Dry alone is the input exactly; Attack swells the octaves in; no allocations.
   - **FET compressor:** unity 20 dB under the threshold; 20 dB over takes ~15 dB off at 4:1 and ~19 dB at 20:1; all-buttons gets quieter when pushed harder; a 20 ms attack lets a note's first 2 ms through at over twice the level of the fastest; release lasts longer after 1 s of compression than after 30 ms; Mix 0 is the dry signal exactly; gain reduction is metered; no allocations.
   - **NAM phase invert:** output is exactly the negated normal output, and flipping it mid-note doesn't click.
   - **NAM level calibration:** with Interface level equal to the capture level it is bit-identical to no calibration; 6 dB hotter equals +6 dB of input gain; models without the field are untouched; a pedal capture's output is moved by output level − interface level and skips loudness normalisation.
