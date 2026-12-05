@@ -109,6 +109,34 @@ let
   ]
   ++ cfg.control.extraArgs;
 
+  uiUrl = "http://localhost:${toString cfg.control.port}/";
+  launcher = pkgs.writeShellScriptBin "openamp-ui" ''
+    url=${uiUrl}
+    systemctl --user start openamp-control.service >/dev/null 2>&1 || true
+    for _ in $(seq 50); do  # up to 5 s for the UI to answer after a cold start
+      ${pkgs.curl}/bin/curl -fs -o /dev/null "$url" && break
+      sleep 0.1
+    done
+    for b in chromium chromium-browser google-chrome-stable google-chrome brave vivaldi; do
+      if command -v "$b" >/dev/null 2>&1; then exec "$b" --app="$url" --class=OpenAmp; fi
+    done
+    exec ${pkgs.xdg-utils}/bin/xdg-open "$url"
+  '';
+  desktopItem = pkgs.makeDesktopItem {
+    name = "openamp";
+    desktopName = "OpenAmp";
+    genericName = "Guitar amp and effects";
+    comment = "Live guitar rig: NAM amps, cab IRs, effects, tuner";
+    exec = "${launcher}/bin/openamp-ui";
+    icon = "openamp";
+    categories = [ "AudioVideo" "Audio" "Music" ];
+    keywords = [ "guitar" "amp" "nam" "tuner" "pedal" ];
+    startupWMClass = "OpenAmp";
+  };
+  iconPackage = pkgs.runCommand "openamp-icon" { } ''
+    install -Dm644 ${../assets/icon.svg} $out/share/icons/hicolor/scalable/apps/openamp.svg
+  '';
+
   # Wrapper scripts (not raw ExecStart lines): systemd would expand the `$`
   # in port regexes. Paths come from the directories systemd creates.
   engineScript = pkgs.writeShellScript "openamp-engine-start" ''
@@ -138,6 +166,16 @@ in
       type = types.bool;
       default = true;
       description = "Start OpenAmp when the user's session starts (otherwise: `systemctl --user start openamp-control`).";
+    };
+
+    desktopEntry = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Add an "OpenAmp" app-launcher entry (fuzzel, rofi, GNOME, KDE...). It
+        starts the services if needed and opens the UI in its own window
+        (Chromium-family browsers, `--app`) or else in the default browser.
+      '';
     };
 
     engine = {
@@ -400,7 +438,7 @@ in
         optional (cfg.control.tokenFile != null && lib.hasPrefix builtins.storeDir (toString cfg.control.tokenFile))
           "services.openamp.control.tokenFile is in the Nix store, which is world-readable. Use an absolute path string outside the store (e.g. managed by sops-nix/agenix).";
 
-      environment.systemPackages = [ basePackage ];
+      environment.systemPackages = [ basePackage ] ++ optionals cfg.desktopEntry [ launcher desktopItem iconPackage ];
 
       systemd.user.services.openamp-engine = {
         description = "OpenAmp real-time audio engine";

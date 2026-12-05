@@ -109,7 +109,7 @@ input only sees committed files.
    sudo nixos-rebuild switch --flake .#z16       # make it the boot default
    # first time only: log out and in (new `audio` group membership), then
    systemctl --user status openamp-engine openamp-control
-   xdg-open http://localhost:8484
+   xdg-open http://localhost:8484                 # or "OpenAmp" in your app launcher
    ```
 
 The engine and the control service are systemd **user** services
@@ -439,6 +439,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `enable` | `false` | enable OpenAmp |
 | `user` | — (required) | the desktop user whose session runs it; the services are bound to this user (`ConditionUser`) |
 | `autoStart` | `true` | start with the user session (else `systemctl --user start openamp-control`) |
+| `desktopEntry` | `true` | an "OpenAmp" entry in the app launcher (fuzzel, rofi, GNOME...): starts the services if needed and opens the UI in its own window (Chromium-family `--app`), else the default browser |
 | `engine.backend` | `"jack"` | `jack` (PipeWire's JACK, or a real jackd) or `virtual` (no hardware: demos, CI, VM tests) |
 | `engine.sampleRate` | `48000` | rate requested from PipeWire for the engine |
 | `engine.blockSize` | `64` | `32`, `64`, `128` or `256`; engine block and the PipeWire quantum requested for the engine only |

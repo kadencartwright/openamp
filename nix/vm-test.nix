@@ -68,6 +68,10 @@ testers.runNixOSTest {
         s = state(local)
         assert any(n["id"] == "amp" for n in s["graph"]["nodes"]), s
         local.succeed("curl -fsS http://127.0.0.1:8484/ | grep -q '<title>OpenAmp</title>'")
+        # App-launcher entry (fuzzel & co.) with its icon and launcher script.
+        local.succeed("grep -q '^Name=OpenAmp' /run/current-system/sw/share/applications/openamp.desktop")
+        local.succeed("test -f /run/current-system/sw/share/icons/hicolor/scalable/apps/openamp.svg")
+        local.succeed("grep -q 'localhost:8484' $(grep -oP '^Exec=\\K\\S+' /run/current-system/sw/share/applications/openamp.desktop)")
 
     with subtest("default is loopback only; socket and state are private"):
         addrs = local.succeed("ss -ltnH 'sport = :8484' | awk '{print $4}'").split()
