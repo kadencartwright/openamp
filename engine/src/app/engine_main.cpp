@@ -134,6 +134,12 @@ int main(int argc, char** argv) {
         exitCode = 3;
         break;
       }
+      if (const double r = backend->changedSampleRate(); r > 0) {
+        std::cerr << "openamp-engine: the audio graph changed sample rate (" << engine->sampleRate() << " -> " << r
+                  << " Hz); exiting so the service manager restarts us at the new rate\n";
+        exitCode = 3;
+        break;
+      }
       const auto now = std::chrono::steady_clock::now();
       if (duration > 0 && std::chrono::duration<double>(now - t0).count() >= duration) break;
       if (logEvery > 0 && std::chrono::duration<double>(now - lastLog).count() >= logEvery) {

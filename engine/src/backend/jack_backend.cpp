@@ -53,6 +53,7 @@ void JackBackend::open() {
   jack_set_process_callback(client_, &JackBackend::processCb, this);
   jack_set_xrun_callback(client_, &JackBackend::xrunCb, this);
   jack_set_buffer_size_callback(client_, &JackBackend::bufsizeCb, this);
+  jack_set_sample_rate_callback(client_, &JackBackend::srateCb, this);
   jack_on_shutdown(client_, &JackBackend::shutdownCb, this);
   jack_set_port_registration_callback(client_, &JackBackend::portRegCb, this);
 }
@@ -76,6 +77,10 @@ int JackBackend::processCb(unsigned nframes, void* arg) {
       self->engine_.midiIn().push(m);
     }
   }
+  if (self->changedSampleRate() > 0) {  // wrong rate until the restart: stay silent
+    for (auto* o : self->outPtr_) std::memset(o, 0, sizeof(float) * nframes);
+    return 0;
+  }
   self->engine_.process(self->inPtr_.data(), self->outPtr_.data(), int(nframes));
   return 0;
 }
@@ -91,6 +96,13 @@ int JackBackend::bufsizeCb(unsigned nframes, void* arg) {
   // The engine notices a block-size mismatch itself and requests a rebuild;
   // multiples of the internal block are served by sub-blocking.
   static_cast<JackBackend*>(arg)->bufferSize_ = int(nframes);
+  return 0;
+}
+
+int JackBackend::srateCb(unsigned nframes, void* arg) {
+  // Everything (filters, delay lines, model resamplers) is built for one rate.
+  // JACK also calls this once at activation with the current rate.
+  static_cast<JackBackend*>(arg)->newRate_.store(double(nframes));
   return 0;
 }
 

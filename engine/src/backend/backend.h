@@ -24,6 +24,9 @@ class AudioBackend {
   // False once the audio server has gone away (the process should exit so the
   // service manager restarts it).
   virtual bool alive() const { return true; }
+  // Non-zero once the server's sample rate differs from the one the engine was
+  // built for (the process exits and restarts at the new rate).
+  virtual double changedSampleRate() const { return 0.0; }
 };
 
 }  // namespace openamp

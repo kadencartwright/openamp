@@ -441,7 +441,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `autoStart` | `true` | start with the user session (else `systemctl --user start openamp-control`) |
 | `desktopEntry` | `true` | an "OpenAmp" entry in the app launcher (fuzzel, rofi, GNOME...): starts the services if needed and opens the UI in its own window (Chromium-family `--app`), else the default browser |
 | `engine.backend` | `"jack"` | `jack` (PipeWire's JACK, or a real jackd) or `virtual` (no hardware: demos, CI, VM tests) |
-| `engine.sampleRate` | `48000` | rate requested from PipeWire for the engine |
+| `engine.sampleRate` | `48000` | rate the engine runs the PipeWire graph at. Set it to a fixed-rate interface's own rate (e.g. `44100` for a Mooer GE150 Pro Li); NAM captures then run at their 48 kHz training rate behind a resampler (~0.6 ms), and the rate is added to PipeWire's allowed rates. A rate change while running restarts the engine |
 | `engine.blockSize` | `64` | `32`, `64`, `128` or `256`; engine block and the PipeWire quantum requested for the engine only |
 | `engine.jackClientName` | `"openamp"` | JACK client name |
 | `engine.connectInputs` | Scarlett input regex | sources per engine input; `~` prefix = regex, `\|` joins several |
@@ -552,7 +552,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (70 test cases / 2,318 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (73 test cases / 2,356 assertions, all passing; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Signal correctness:**
@@ -563,6 +563,7 @@ Coverage:
     - IR swaps and resampling work.
     - The delay and the output safety clipper behave as specified.
   - **Deterministic reference render** against `engine/tests/data/ref_fx.wav`.
+  - **NAM at other engine rates:** on a 44.1 kHz engine a 48 kHz capture runs at 48 kHz behind the Lanczos resampler (27 samples of latency); its output matches the offline-resampled 48 kHz reference (correlation 0.992, against 0.932 running the model unresampled at 44.1 kHz), and every upstream example model runs allocation-free at 44.1 kHz. At the model's own rate there is no resampler.
   - **NAM level calibration:** with Interface level equal to the capture level it is bit-identical to no calibration; 6 dB hotter equals +6 dB of input gain; models without the field are untouched; a pedal capture's output is moved by output level − interface level and skips loudness normalisation.
   - **Ambient reverb:** measured RT60 within 5% of Decay (2 s and 6 s), uncorrelated L/R tails (correlation 0.003), high diffusion lowers the attack's crest factor from 20 to 5.7, Low end changes the 100 Hz decay by 32 dB at 2 s, wet level within 4 dB from 1 s to 30 s decay, mix 0 is bit-transparent, identical output at buffer sizes 32 and 256, one connected input feeds both sides, and jumping every control to its extremes while playing stays finite and click-free. It is also in the stress chain.
   - **Tuner:** open-string pitches from low B (61.7 Hz) to E5 at 44.1, 48 and 96 kHz, each with a weak fundamental (the usual octave-error trap), read to within 0.5 cent; a stiff string with sharp upper partials stays within 4 cents. Silence and loud noise give no note. Note names and cents (A4 = 440 Hz). A first frame alone, or a stray frame (octave slip, dropout), never reaches the display; a new note shows one frame later. The input tap keeps the newest samples in order across wrap-around and ignores audio from before the tuner went on. In the engine, tuner mode reports A2 −12 cents for a note tuned 12 cents flat, mutes the output without touching the user's mute, allocates nothing on the audio thread, and is audible again once off; at 96 kHz it reads low E +7 cents from the decimated copy.

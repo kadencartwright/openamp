@@ -194,7 +194,19 @@ in
       sampleRate = mkOption {
         type = types.ints.positive;
         default = 48000;
-        description = "Sample rate requested from PipeWire for the engine (the Scarlett runs 44.1–192 kHz; 48 kHz is the tested default).";
+        example = 44100;
+        description = ''
+          Sample rate the engine asks PipeWire to run the graph at. 48 kHz is
+          the default (the rate NAM captures are trained at). Set it to the
+          interface's own rate when that is fixed, e.g. 44100 for a Mooer
+          GE150 Pro Li: the graph then runs at that rate (no resampling of the
+          USB stream, which otherwise causes xruns at small buffers) and each
+          NAM model runs at its training rate behind a Lanczos resampler
+          (~0.6 ms). Any rate other than 48000 is added to PipeWire's
+          `default.clock.allowed-rates` (a global PipeWire setting: other apps'
+          audio is resampled while OpenAmp holds the graph at this rate). The
+          Scarlett rule below also pins the Scarlett to this rate.
+        '';
       };
       blockSize = mkOption {
         type = types.enum [
@@ -519,6 +531,15 @@ in
         }
       ];
       users.users.${cfg.user}.extraGroups = mkIf cfg.realtime.addUserToAudioGroup [ "audio" ];
+    })
+
+    (mkIf (cfg.engine.backend == "jack" && cfg.engine.sampleRate != 48000) {
+      # Let the graph switch to the engine's rate (default allows 48 kHz only).
+      services.pipewire.extraConfig.pipewire."51-openamp-rate"."context.properties"."default.clock.allowed-rates" =
+        lib.unique [
+          cfg.engine.sampleRate
+          48000
+        ];
     })
 
     (mkIf (cfg.engine.backend == "jack" && cfg.scarlett.enable && cfg.scarlett.tuneDevice) {

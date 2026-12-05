@@ -36,6 +36,10 @@ class JackBackend final : public AudioBackend {
   json status() const override;
   void poll() override;
   bool alive() const override { return !shutdown_.load(); }
+  double changedSampleRate() const override {
+    const double r = newRate_.load();
+    return r > 0 && r != sampleRate_ ? r : 0.0;
+  }
   BackendHooks hooks() override;
   json listPorts() const;
   json connect(const json& req);
@@ -44,6 +48,7 @@ class JackBackend final : public AudioBackend {
   static int processCb(unsigned nframes, void* arg);
   static int xrunCb(void* arg);
   static int bufsizeCb(unsigned nframes, void* arg);
+  static int srateCb(unsigned nframes, void* arg);
   static void shutdownCb(void* arg);
   static void portRegCb(unsigned port, int registered, void* arg);
   void autoconnect();
@@ -58,6 +63,7 @@ class JackBackend final : public AudioBackend {
   double sampleRate_ = 0;
   std::atomic<int> bufferSize_{0};
   std::atomic<bool> shutdown_{false};
+  std::atomic<double> newRate_{0.0};  // set by the sample-rate callback
   std::atomic<std::uint64_t> xruns_{0};
   std::atomic<bool> portsChanged_{false};
   mutable std::mutex logMutex_;

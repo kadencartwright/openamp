@@ -4,11 +4,14 @@
 #include <NAM/get_dsp.h>
 #include <NAM/slimmable.h>
 
+#include "dsp/model_resampler.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 
 namespace openamp {
 
@@ -21,6 +24,10 @@ struct NamNode::Slot {
   double outputLevelDbu = std::nan("");
   bool pedal = false;  // gear_type "pedal": output is calibrated, not loudness-normalised
   Smoothed inCal, outCal;
+  // Set when the model's training rate differs from the engine rate: the model
+  // runs at its own rate behind a resampler (see dsp/model_resampler.h).
+  std::unique_ptr<ModelResampler> resampler;
+  ModelResampler::BlockProcessFunc runModel;
 };
 
 namespace {
@@ -123,10 +130,11 @@ void NamNode::loadAsset(const json& asset) {
   opts.prewarm = false;
   slot->dsp = nam::get_dsp(std::filesystem::path(path), opts);
   json warnings = json::array();
-  const double expected = slot->dsp->GetExpectedSampleRate();
-  if (expected > 0 && expected != sampleRate_ && !slot->dsp->SupportsArbitrarySampleRate())
-    warnings.push_back("model trained at " + std::to_string(int(expected)) + " Hz but engine runs at " +
-                       std::to_string(int(sampleRate_)) + " Hz; tone will differ (no resampler in this build)");
+  // A model that doesn't say was trained at 48 kHz (NAM's convention, as in its plugin).
+  const double declared = slot->dsp->GetExpectedSampleRate();
+  const double expected = declared > 0 ? declared : 48000.0;
+  const bool resample =
+      expected > 0 && std::fabs(expected - sampleRate_) > 0.5 && !slot->dsp->SupportsArbitrarySampleRate();
   if (asset.contains("slim") && asset["slim"].is_number()) {
     if (auto* slim = dynamic_cast<nam::SlimmableModel*>(slot->dsp.get()))
       slim->SetSlimmableSize(asset["slim"].get<double>());
@@ -135,7 +143,20 @@ void NamNode::loadAsset(const json& asset) {
   }
   // Reset() allocates and prewarms: done here, on the loader thread.
   slot->dsp->SetPrewarmOnReset(true);
-  slot->dsp->Reset(sampleRate_, maxBlock_);
+  if (resample) {
+    // The model sees blocks of up to ceil(maxBlock * expected / engine rate).
+    const int modelBlock = int(std::ceil(double(maxBlock_) * expected / sampleRate_)) + 1;
+    slot->dsp->Reset(expected, modelBlock);
+    slot->resampler = std::make_unique<ModelResampler>(expected);
+    slot->resampler->Reset(sampleRate_, maxBlock_);
+    nam::DSP* model = slot->dsp.get();
+    slot->runModel = [model](float** in, float** out, int k) { model->process(in, out, k); };
+    meta["resampled"] = json{{"engine_rate", sampleRate_},
+                             {"model_rate", expected},
+                             {"latency_samples", slot->resampler->GetLatency()}};
+  } else {
+    slot->dsp->Reset(sampleRate_, maxBlock_);
+  }
   if (slot->dsp->HasLoudness()) {
     // Bounded: corrupt or unusual loudness metadata must not turn a model load
     // into a +50 dB jump (the output stage would hard-clip at full scale).
@@ -194,7 +215,10 @@ void NamNode::process(const float* const* in, float* const* out, int n) noexcept
     for (int i = 0; i < n; ++i) c[i] = x[i] * s->inCal.next();
     float* ip = c;
     float* op = dst;
-    s->dsp->process(&ip, &op, n);
+    if (s->resampler)
+      s->resampler->ProcessBlock(&ip, &op, n, s->runModel);
+    else
+      s->dsp->process(&ip, &op, n);
     // A pedal with calibrated output keeps its real level (it drives the amp);
     // everything else is loudness-normalised if asked.
     const float post = (normalize && !calOut) ? s->normGain : 1.f;

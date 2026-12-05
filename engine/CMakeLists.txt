@@ -44,7 +44,9 @@ add_library(nam_core STATIC ${NAM_SOURCES})
 target_include_directories(nam_core SYSTEM PUBLIC
   "${OPENAMP_NAM_SOURCE_DIR}"
   "${OPENAMP_NAM_SOURCE_DIR}/Dependencies/eigen"
-  "${OPENAMP_NAM_SOURCE_DIR}/Dependencies/nlohmann")
+  "${OPENAMP_NAM_SOURCE_DIR}/Dependencies/nlohmann"
+  # Header-only Lanczos resampling container (src/dsp/model_resampler.h).
+  "${OPENAMP_NAM_SOURCE_DIR}/Dependencies/AudioDSPTools")
 # NAM_SAMPLE_FLOAT: process float buffers directly (the engine is float32 end to end).
 target_compile_definitions(nam_core PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
 target_compile_options(nam_core PRIVATE ${OPENAMP_OPT_FLAGS} -w)

@@ -4,6 +4,7 @@
 #include "helpers.h"
 #include "node_factory.h"
 #include "nodes/nam_node.h"
+#include "dsp/resample.h"
 
 using namespace openamp;
 using namespace openamp::test;
@@ -177,4 +178,102 @@ TEST_CASE("A calibrated pedal capture hands its real output level to the next bl
   n.loadAsset(json{{"path", path}});
   CHECK(n.info()["output_calibration_db"].get<double>() == doctest::Approx(6.5));
   std::filesystem::remove(path);
+}
+
+namespace {
+// Correlation of a and b with b delayed by `lag`, over [from, to).
+double corrAt(const std::vector<float>& a, const std::vector<float>& b, int lag, std::size_t from, std::size_t to) {
+  double ab = 0, aa = 0, bb = 0;
+  for (std::size_t i = from; i < to && i + std::size_t(lag) < b.size(); ++i) {
+    const double x = a[i], y = b[i + std::size_t(lag)];
+    ab += x * y, aa += x * x, bb += y * y;
+  }
+  return ab / std::sqrt(aa * bb + 1e-30);
+}
+std::pair<int, double> bestLag(const std::vector<float>& a, const std::vector<float>& b, int maxLag, std::size_t from,
+                               std::size_t to) {
+  std::pair<int, double> best{0, -2.0};
+  for (int lag = 0; lag <= maxLag; ++lag)
+    if (const double c = corrAt(a, b, lag, from, to); c > best.second) best = {lag, c};
+  return best;
+}
+}  // namespace
+
+TEST_CASE("A 48 kHz model on a 44.1 kHz engine runs at its own rate behind a resampler") {
+  // Reference: the input converted to 48 kHz, the model run directly at 48 kHz,
+  // the result converted back (offline, high quality). The node, running at
+  // 44.1 kHz with the real-time resampler, must sound the same apart from a
+  // small delay; running the model unresampled at 44.1 kHz must not.
+  const std::string path = model("wavenet_a1_standard.nam");
+  const auto x = synthGuitarDI(44100, 1.0);
+
+  NamNode n("amp");
+  n.setParam("normalize", 0.f);
+  n.setParam("calibrate", 0.f);
+  n.prepare(44100, 128);
+  n.loadAsset(json{{"path", path}});
+  const json info = n.info();
+  INFO(info.dump());
+  REQUIRE(info.contains("resampled"));
+  CHECK(info["resampled"]["model_rate"] == 48000.0);
+  CHECK(info["resampled"]["engine_rate"] == 44100.0);
+  const int latency = info["resampled"]["latency_samples"].get<int>();
+  CHECK(latency > 0);
+  CHECK(latency < 100);  // a couple of ms at most
+  rtalloc::reset();
+  const auto y = runNode(n, {x}, 128)[0];
+  CHECK(rtalloc::count() == 0);
+  CHECK(allFinite(y));
+
+  auto dsp = nam::get_dsp(std::filesystem::path(path));
+  const auto x48 = resampleOffline(x, 44100, 48000);
+  dsp->Reset(48000, 128);
+  std::vector<float> y48(x48.size());
+  for (std::size_t p = 0; p + 128 <= x48.size(); p += 128) {
+    float* ip = const_cast<float*>(x48.data()) + p;
+    float* op = y48.data() + p;
+    dsp->process(&ip, &op, 128);
+  }
+  const auto ref = resampleOffline(y48, 48000, 44100);
+
+  const std::size_t from = 4410, to = std::min(ref.size(), y.size()) - 400;
+  const auto [lag, c] = bestLag(ref, y, 200, from, to);
+  INFO("lag " << lag << " corr " << c);
+  CHECK(c > 0.985);  // the rest is two different resampling filters on a bright, distorted signal
+  CHECK(std::abs(lag - latency) <= 8);
+
+  // Without the resampler (the old behaviour) the tone is measurably different.
+  dsp->Reset(44100, 128);
+  std::vector<float> wrong(x.size());
+  for (std::size_t p = 0; p + 128 <= x.size(); p += 128) {
+    float* ip = const_cast<float*>(x.data()) + p;
+    float* op = wrong.data() + p;
+    dsp->process(&ip, &op, 128);
+  }
+  const double cWrong = bestLag(ref, wrong, 200, from, to).second;
+  INFO("unresampled corr " << cWrong);
+  MESSAGE("resampled corr " << c << ", unresampled corr " << cWrong);
+  CHECK(cWrong < c - 0.01);
+}
+
+TEST_CASE("At the model's own rate there is no resampler (bit-exact path unchanged)") {
+  NamNode n("amp");
+  n.prepare(48000, 64);
+  n.loadAsset(json{{"path", model("wavenet_a1_standard.nam")}});
+  CHECK_FALSE(n.info().contains("resampled"));
+}
+
+TEST_CASE("Every upstream example model also runs allocation-free on a 44.1 kHz engine") {
+  for (const auto& entry : std::filesystem::directory_iterator(NAM_EXAMPLE_MODELS)) {
+    if (entry.path().extension() != ".nam") continue;
+    CAPTURE(entry.path().filename().string());
+    NamNode n("amp");
+    n.prepare(44100, 64);
+    n.loadAsset(json{{"path", entry.path().string()}});
+    rtalloc::reset();
+    auto y = runNode(n, {synthGuitarDI(44100, 0.5)});
+    CHECK(rtalloc::count() == 0);
+    CHECK(allFinite(y[0]));
+    CHECK(rms(y[0]) > 1e-4);
+  }
 }
