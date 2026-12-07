@@ -2,7 +2,7 @@
 // pedal tile shows, which scenes change what, how captures group and filter.
 // Kept free of the view code so they are easy to test.
 import { captureScene, hasTempo, isInstrument, sfzName } from "../shared/graphOps.ts"
-import type { CatalogEntry, GraphState, LibraryItem, NodeState, ParamDesc, RigState, Scene } from "../shared/protocol.ts"
+import type { CatalogEntry, GraphState, LibraryItem, NodeState, ParamDesc, RigState, Scene, Telemetry } from "../shared/protocol.ts"
 import { splitPort } from "../shared/protocol.ts"
 import { assetLabel, formatValue, typeLabel } from "./format.ts"
 
@@ -436,3 +436,30 @@ export const knobPointer = (f: number, len = 20, cx = 48, cy = 48): readonly [nu
   const a = ((135 + 270 * Math.max(0, Math.min(1, f))) * Math.PI) / 180
   return [cx + len * Math.cos(a), cy + len * Math.sin(a)]
 }
+
+// ---------------------------------------------------------------- DSP per block
+
+export interface DspRow {
+  readonly id: string
+  readonly name: string
+  readonly avgUs: number
+  readonly peakUs: number
+  readonly overruns: number
+}
+
+// The I/O tab's table: every block with timing, the ones blamed for overruns
+// first, then the slowest.
+export const dspRows = (rig: RigState, t: Telemetry | null): ReadonlyArray<DspRow> =>
+  (rig.graph?.nodes ?? [])
+    .flatMap((n) => {
+      const d = t?.nodes?.[n.id]
+      if (d?.dsp_peak_us === undefined) return []
+      return [{
+        id: n.id,
+        name: blockName(n, rig.catalog),
+        avgUs: d.dsp_avg_us ?? 0,
+        peakUs: d.dsp_peak_us,
+        overruns: d.overruns ?? 0
+      }]
+    })
+    .sort((a, b) => b.overruns - a.overruns || b.peakUs - a.peakUs)

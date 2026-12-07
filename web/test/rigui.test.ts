@@ -16,6 +16,8 @@ import {
   groupItems,
   initials,
   blockFile,
+  blockName,
+  dspRows,
   liveScenes,
   modePresets,
   rankIrs,
@@ -135,6 +137,7 @@ const rig: RigState = {
   presets: [{ id: "p0", name: "Early", updated: "" , mode: "guitar" }, { id: "p1", name: "Sunday AM", updated: "" , mode: "guitar" }, { id: "p2", name: "Evening", updated: "" , mode: "guitar" }],
   templates: [],
   instruments: [],
+  hostBuffer: { guitar: null, keys: 256 },
   sfz: { dirs: ["/home/u/Music/sfz"], files: [] },
   catalog: [
     { type: "nam", label: "NAM amp", category: "amp", description: "", params: [] },
@@ -671,5 +674,62 @@ describe("sfizz (SFZ instruments)", () => {
         .expect(Locator.text("none loaded")).toExist()
         .click(HtmlLocator.role("button", { name: "Choose SFZ…" }))
         .expect(Locator.text("Salamander Grand Piano V3")).toExist()
+    }))
+})
+
+describe("I/O tab: host buffer per mode, DSP per block", () => {
+  const jackRig: RigState = { ...rig, engine: { connected: true, error: null, status: { backend: { backend: "jack" } } } }
+  const timed: Telemetry = {
+    ...telemetry,
+    nodes: {
+      dly: { peaks: [0, 0], dsp_avg_us: 20, dsp_max_us: 30, dsp_peak_us: 90, overruns: 0 },
+      verb: { peaks: [0, 0], dsp_avg_us: 150, dsp_max_us: 300, dsp_peak_us: 1400, overruns: 3 },
+      od1: { peaks: [0], dsp_avg_us: 10, dsp_max_us: 10, dsp_peak_us: 200, overruns: 0 },
+      out: { peaks: [0, 0] } // an older engine: no timing
+    }
+  }
+
+  it("lists blocks with timing, the ones blamed for overruns first, then by peak", () => {
+    const rows = dspRows(jackRig, timed)
+    assert.deepStrictEqual(rows.map((r) => r.id), ["verb", "od1", "dly"])
+    const verb = rig.graph!.nodes.find((n) => n.id === "verb")!
+    assert.deepStrictEqual(rows[0], { id: "verb", name: blockName(verb, rig.catalog), avgUs: 150, peakUs: 1400, overruns: 3 })
+    assert.deepStrictEqual(dspRows(jackRig, null), [])
+  })
+
+  it.effect("picks the host buffer for the current mode and resets the DSP counters", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(AppNoDeps, {})
+      s.given((m) => m, { ...loaded, rig: jackRig, telemetry: timed })
+      s.send(AppMessage.PressedHostBuffer({ frames: 128 })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetHostBuffer", frames: 128 })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedHostBuffer({ frames: null })).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "SetHostBuffer", frames: null })
+      s.resolve(SendRpc, null)
+      s.send(AppMessage.PressedResetDsp()).expectExact(SendRpc)
+      assert.deepStrictEqual(lastReq(s), { _tag: "ResetDsp" })
+      s.resolve(SendRpc, null)
+    }))
+
+  it.effect("shows the mode's buffer (keys: 256 until changed) and the slowest blocks", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      const keysRig: RigState = { ...jackRig, preset: { ...jackRig.preset, mode: "keys" } }
+      s.loaded("rig", keysRig).loaded("telemetry", timed).loaded("connected", true)
+        .click(HtmlLocator.role("tab", { name: "I/O" }))
+        .expect(Locator.text("Host buffer (keys mode):")).toExist()
+        .expect(HtmlLocator.role("button", { name: "256" })).toHaveAttribute("aria-pressed", "true")
+        .expect(HtmlLocator.role("button", { name: "Server" })).toHaveAttribute("aria-pressed", "false")
+        .expect(Locator.text("1400")).toExist()
+    }))
+
+  it.effect("no host buffer choice on a backend that has none (virtual)", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(AppNoDeps, {})
+      s.loaded("rig", rig).loaded("telemetry", timed).loaded("connected", true)
+        .click(HtmlLocator.role("tab", { name: "I/O" }))
+        .expect(Locator.text("DSP per block")).toExist()
+        .expect(HtmlLocator.role("button", { name: "Server" })).toBeAbsent()
     }))
 })

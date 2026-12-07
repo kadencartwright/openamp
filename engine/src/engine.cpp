@@ -107,7 +107,9 @@ void Engine::process(const float* const* in, float* const* out, int n) noexcept 
 
   const std::uint64_t dt = monotonicNanos() - t0;
   const double periodNs = 1e9 * double(n) / cfg_.sampleRate;
-  if (double(dt) > periodNs) misses_.fetch_add(1, std::memory_order_relaxed);
+  const bool overran = double(dt) > periodNs;
+  if (overran) misses_.fetch_add(1, std::memory_order_relaxed);
+  if (current_) current_->endPeriod(overran);
   if (dt > dspNsMax_.load(std::memory_order_relaxed)) dspNsMax_.store(dt, std::memory_order_relaxed);
   dspNsSum_.fetch_add(dt, std::memory_order_relaxed);
   dspCount_.fetch_add(1, std::memory_order_relaxed);
@@ -251,6 +253,14 @@ json Engine::telemetryJson(bool includeMeters) {
       json peaks = json::array();
       for (int c = 0; c < node->numOutputs(); ++c) peaks.push_back(node->outMeters[c].takePeak());
       json entry{{"peaks", peaks}};
+      {
+        auto& d = node->dsp;
+        const std::uint64_t calls = d.calls.exchange(0), sum = d.nsSum.exchange(0), mx = d.nsMax.exchange(0);
+        entry["dsp_avg_us"] = calls ? double(sum) / double(calls) / 1000.0 : 0.0;
+        entry["dsp_max_us"] = double(mx) / 1000.0;
+        entry["dsp_peak_us"] = double(d.nsPeak.load()) / 1000.0;
+        entry["overruns"] = d.overruns.load();
+      }
       if (const float gr = node->takeGainReductionDb(); gr >= 0.f) entry["gr_db"] = gr;
       if (const auto nf = node->nonFinite.load(std::memory_order_relaxed)) {
         entry["non_finite"] = nf;

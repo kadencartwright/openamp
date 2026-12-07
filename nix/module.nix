@@ -230,6 +230,7 @@ in
           at the same time, in which case PipeWire runs the smallest request.
           64 @ 48 kHz = 1.33 ms per period. 32 halves that at roughly twice the
           CPU overhead and xrun risk; 128 is the safe fallback.
+          Keys mode asks for 256 instead (changeable per mode in the I/O tab).
         '';
       };
       jackClientName = mkOption {

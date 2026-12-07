@@ -231,6 +231,15 @@ std::unique_ptr<CompiledGraph> compileGraph(const GraphSpec& spec,
   return g;
 }
 
+void CompiledGraph::endPeriod(bool overran) noexcept {
+  Node* slowest = nullptr;
+  for (auto& st : steps_) {
+    if (overran && (!slowest || st.node->dsp.periodNs > slowest->dsp.periodNs)) slowest = st.node;
+  }
+  if (slowest && slowest->dsp.periodNs > 0) slowest->dsp.overruns.fetch_add(1, std::memory_order_relaxed);
+  for (auto& st : steps_) st.node->dsp.periodNs = 0;
+}
+
 void CompiledGraph::process(int n, const MidiEvent* ev, int count) noexcept {
   for (auto& st : steps_) {
     for (auto& s : st.sums) {
@@ -265,8 +274,10 @@ void CompiledGraph::process(int n, const MidiEvent* ev, int count) noexcept {
       if (st.notesOff && st.quietBlocks >= st.quietLimit) {
         for (int c = 0; c < st.nOut; ++c) std::memset(st.out[c], 0, sizeof(float) * n);
       } else {
+        const std::uint64_t t0 = monotonicNanos();
         st.node->midi(ev, st.notesOff ? 0 : count);
         st.node->process(st.in.data(), st.out.data(), n);
+        st.node->dsp.add(monotonicNanos() - t0);
         if (st.notesOff) {
           float pk = 0.f;
           for (int c = 0; c < st.nOut; ++c)
@@ -301,7 +312,9 @@ void CompiledGraph::process(int n, const MidiEvent* ev, int count) noexcept {
           std::memset(st.out[c], 0, sizeof(float) * n);
       }
     } else {
+      const std::uint64_t t0 = monotonicNanos();
       st.node->process(st.in.data(), st.out.data(), n);
+      st.node->dsp.add(monotonicNanos() - t0);
       if (m0 > 0.f || m1 > 0.f) {
         const float step = (m1 - m0) / float(n);
         for (int c = 0; c < st.nOut; ++c) {

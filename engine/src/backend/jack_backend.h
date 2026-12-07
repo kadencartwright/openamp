@@ -49,6 +49,13 @@ class JackBackend final : public AudioBackend {
   BackendHooks hooks() override;
   json listPorts() const;
   json connect(const json& req);
+  // Requests a period size of `frames` (a power of two, 16..4096) from the
+  // server, or with 0 drops the request. Under PipeWire this is the engine
+  // node's own node.force-quantum: the graph runs at that size while the
+  // engine is in it, other clients' settings are untouched, and 0 hands the
+  // choice back to PipeWire (the engine's node.latency). A real jackd has one
+  // buffer size for everyone: 0 restores the size from before the first request.
+  json setBufferSize(int frames);
 
  private:
   static int processCb(unsigned nframes, void* arg);
@@ -71,6 +78,8 @@ class JackBackend final : public AudioBackend {
   std::vector<float*> outPtr_;
   double sampleRate_ = 0;
   std::atomic<int> bufferSize_{0};
+  std::atomic<int> requestedBuffer_{0};  // the last setBufferSize request (0: none)
+  int bufferBeforeRequest_ = 0;  // jackd: the size to go back to
   std::atomic<bool> shutdown_{false};
   std::atomic<double> newRate_{0.0};  // set by the sample-rate callback
   std::atomic<std::uint64_t> xruns_{0};

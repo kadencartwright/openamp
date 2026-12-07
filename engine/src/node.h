@@ -125,6 +125,22 @@ class Node {
   std::array<PeakMeter, kMaxChannels> outMeters;
   std::atomic<std::uint64_t> nonFinite{0};  // blocks in which NaN/Inf output was replaced by silence
 
+  // DSP time of this block, written by the audio thread. Sum/calls/max are
+  // taken (and reset) by each telemetry read; peak and overruns run until
+  // reset_dsp. `overruns`: engine periods over their deadline in which this
+  // block took the most time.
+  struct DspStats {
+    std::atomic<std::uint64_t> nsSum{0}, calls{0}, nsMax{0}, nsPeak{0}, overruns{0};
+    std::uint64_t periodNs = 0;  // audio thread only: this period's time so far
+    void add(std::uint64_t ns) noexcept {
+      nsSum.fetch_add(ns, std::memory_order_relaxed);
+      calls.fetch_add(1, std::memory_order_relaxed);
+      if (ns > nsMax.load(std::memory_order_relaxed)) nsMax.store(ns, std::memory_order_relaxed);
+      if (ns > nsPeak.load(std::memory_order_relaxed)) nsPeak.store(ns, std::memory_order_relaxed);
+      periodNs += ns;
+    }
+  } dsp;
+
   json describe() const;  // id, type, io, params with current values, bypass, info
 
  protected:

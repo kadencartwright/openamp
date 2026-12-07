@@ -1,4 +1,6 @@
 #include "helpers.h"
+#include "graph.h"
+#include "node_factory.h"
 
 using namespace openamp;
 using namespace openamp::test;
@@ -297,4 +299,59 @@ TEST_CASE("NaN/Inf from a node is contained: silence downstream, counted in tele
   CHECK(peak(l) > 0.05f);  // the delay kept working (state not poisoned)
   const auto t = e.telemetryJson(true);
   CHECK(t["non_finite"].get<std::uint64_t>() >= 1);
+}
+
+TEST_CASE("Per-block DSP time: telemetry has each block's average, worst and peak; reset_dsp clears the peak") {
+  Engine e(testConfig());
+  e.graph().apply(json::parse(R"({"nodes":[{"id":"in","type":"input"},{"id":"rev","type":"ambient"},
+    {"id":"eq","type":"eq"},{"id":"out","type":"output"}],
+    "edges":[{"from":"in:0","to":"eq:0"},{"from":"eq:0","to":"rev:0"},
+             {"from":"rev:0","to":"out:0"},{"from":"rev:1","to":"out:1"}]})"));
+  std::vector<float> x(64, 0.1f), y(64), z(64);
+  const float* ip[2] = {x.data(), x.data()};
+  float* op[2] = {y.data(), z.data()};
+  for (int i = 0; i < 200; ++i) e.process(ip, op, 64);
+  auto j = e.telemetryJson(true);
+  for (const char* id : {"rev", "eq", "out"}) {
+    CAPTURE(std::string(id));
+    const auto& n = j["nodes"][id];
+    CHECK(n["dsp_avg_us"].get<double>() > 0.0);
+    CHECK(n["dsp_max_us"].get<double>() >= n["dsp_avg_us"].get<double>());
+    CHECK(n["dsp_peak_us"].get<double>() >= n["dsp_max_us"].get<double>());
+    CHECK(n["overruns"].get<std::uint64_t>() == 0);  // 1.33 ms periods: nothing here comes close
+  }
+  // The reverb does far more work per block than the EQ.
+  CHECK(j["nodes"]["rev"]["dsp_avg_us"].get<double>() > j["nodes"]["eq"]["dsp_avg_us"].get<double>());
+  // The window values were taken by that read; the peak stays until reset.
+  auto again = e.telemetryJson(true);
+  CHECK(again["nodes"]["rev"]["dsp_avg_us"].get<double>() == 0.0);
+  CHECK(again["nodes"]["rev"]["dsp_peak_us"].get<double>() > 0.0);
+  for (const auto& n : e.graph().nodes()) n->dsp.nsPeak.store(0);  // what reset_dsp does
+  CHECK(e.telemetryJson(true)["nodes"]["rev"]["dsp_peak_us"].get<double>() == 0.0);
+}
+
+TEST_CASE("An overrunning period is blamed on the block that took the most time in it") {
+  std::map<std::string, std::shared_ptr<Node>> nodes;
+  const auto spec = GraphSpec::parse(json::parse(R"({"nodes":[{"id":"in","type":"input"},{"id":"a","type":"eq"},
+    {"id":"b","type":"eq"},{"id":"out","type":"output"}],
+    "edges":[{"from":"in:0","to":"a:0"},{"from":"a:0","to":"b:0"},{"from":"b:0","to":"out:0"}]})"));
+  for (const auto& ns : spec.nodes) {
+    nodes[ns.id] = createNode(ns.id, ns.type, ns.config);
+    nodes[ns.id]->prepare(48000, 64);
+  }
+  auto g = compileGraph(spec, nodes, 64, 48000, 1);
+  g->process(64);
+  for (auto& [id, n] : nodes) CHECK(n->dsp.periodNs > 0);  // process() timed every block
+  g->endPeriod(false);  // on time: nobody is blamed, the period times start again
+  for (auto& [id, n] : nodes) {
+    CHECK(n->dsp.periodNs == 0);
+    CHECK(n->dsp.overruns == 0);
+  }
+  nodes["a"]->dsp.periodNs = 100;
+  nodes["b"]->dsp.periodNs = 900;  // e.g. two sub-blocks of a slow plugin
+  nodes["out"]->dsp.periodNs = 50;
+  g->endPeriod(true);
+  CHECK(nodes["b"]->dsp.overruns == 1);
+  CHECK(nodes["a"]->dsp.overruns == 0);
+  CHECK(nodes["out"]->dsp.overruns == 0);
 }

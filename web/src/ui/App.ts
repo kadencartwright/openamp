@@ -14,7 +14,7 @@ import { AppMessage, AppModel, ab, initialModel, M, rpc } from "./model.ts"
 import { cabAfter, PickerSheet, pickPlan } from "./picker.ts"
 import { hasTempo } from "../shared/graphOps.ts"
 import { libraryItemOf, RigTab, tapNodeOf, TopBar } from "./rigView.ts"
-import { rankIrs, captureOf, modePresets, stageSwitches } from "./rigInfo.ts"
+import { captureOf, dspRows, modePresets, rankIrs, stageSwitches } from "./rigInfo.ts"
 import {
   CommandLayers,
   ConnectionQuery,
@@ -111,6 +111,8 @@ const IoTab = (h: H, rig: RigState, t: Telemetry | null, model: AppModel) => {
   const client = typeof backend.client === "string" && backend.client ? backend.client : "openamp"
   const ports: ReadonlyArray<PortInfo> | null = Array.isArray(model.ports) ? (model.ports as Array<PortInfo>) : null
   const mine = (p: PortInfo) => p.name.startsWith(`${client}:`)
+  const mode = rig.preset.mode
+  const dsp = dspRows(rig, t)
   const isMidi = (p: PortInfo) => p.type.includes("midi")
   const rows: Array<[string, string]> = [
     ["Backend", String(backend.backend ?? "?")],
@@ -140,6 +142,16 @@ const IoTab = (h: H, rig: RigState, t: Telemetry | null, model: AppModel) => {
     h.section.children(
       h.h2.children("Engine"),
       h.dl.class("info").children(rows.flatMap(([k, v]) => [h.dt.children(k), h.dd.children(v)])),
+      backend.backend === "jack"
+        ? h.div.class("row").attr("role", "group").attr("aria-label", "Host buffer").children(
+          h.span.children(`Host buffer (${mode} mode): `),
+          [null, 64, 128, 256, 512, 1024].map((b) =>
+            h.button.key(`hb${b ?? "server"}`).class(rig.hostBuffer[mode] === b ? "active" : "")
+              .attr("aria-pressed", ab(rig.hostBuffer[mode] === b))
+              .on("click", M.PressedHostBuffer({ frames: b })).children(b === null ? "Server" : String(b))
+          )
+        )
+        : null,
       h.div.class("row").attr("role", "group").attr("aria-label", "Block size").children(
         h.span.children("Block size: "),
         [32, 64, 128].map((b) =>
@@ -148,7 +160,36 @@ const IoTab = (h: H, rig: RigState, t: Telemetry | null, model: AppModel) => {
         )
       ),
       h.p.class("hint").children(
-        "The host buffer is set by PipeWire/JACK (see README: pw-metadata clock.force-quantum). The engine follows it automatically."
+        "Host buffer: the period OpenAmp asks PipeWire/JACK for while it is in this mode (remembered per mode; " +
+          "\"Server\" = the system's own, engine.blockSize). Larger is safer against crackles, smaller has less latency. " +
+          "Block size: how the engine splits each period internally."
+      )
+    ),
+    h.section.children(
+      h.div.class("section-head").children(
+        h.h2.children("DSP per block"),
+        h.button.on("click", M.PressedResetDsp()).children("Reset")
+      ),
+      h.table.class("dsp").children(
+        h.thead.children(h.tr.children(
+          h.th.children("Block"),
+          h.th.children("avg µs"),
+          h.th.children("peak µs"),
+          h.th.children("overruns")
+        )),
+        h.tbody.children(dsp.map((r) =>
+          h.tr.key(r.id).class(r.overruns > 0 ? "bad" : "").children(
+            h.td.children(r.name),
+            h.td.children(r.avgUs.toFixed(0)),
+            h.td.children(r.peakUs.toFixed(0)),
+            h.td.children(String(r.overruns))
+          )
+        ))
+      ),
+      h.p.class("hint").children(
+        `Each block's time per call, against ${t ? (t.period_us).toFixed(0) : "?"} µs per period. ` +
+          "Peak and overruns count until Reset; overruns: periods that ran out of time with this block taking the most of it. " +
+          "Every overrun is a crackle."
       )
     ),
     h.section.children(
@@ -590,6 +631,8 @@ export const AppNoDeps = Html.component({
         )
       ),
     PressedBlockSize: ($, { size }) => $.run(rpc({ _tag: "Rebuild", blockSize: size })),
+    PressedHostBuffer: ($, { frames }) => $.run(rpc({ _tag: "SetHostBuffer", frames })),
+    PressedResetDsp: ($) => $.run(rpc({ _tag: "ResetDsp" })),
     PressedTap: ($, { node }) => $.run(rpc({ _tag: "Tap", node })),
     PressedTuner: ($, { on }) => $.run(rpc({ _tag: "Tuner", on })),
     PressedStageTuner: ($) => $.run(rpc({ _tag: "Tuner", on: !telemetryOf($.queries.telemetry)?.tuner })),

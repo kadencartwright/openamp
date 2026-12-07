@@ -20,6 +20,8 @@ struct BackendHooks {
   std::function<json()> status;
   std::function<json()> listPorts;
   std::function<json(const json&)> connect;  // {"from","to","disconnect"}
+  // Ask the audio server for a period size (frames; 0 = back to its own).
+  std::function<json(int)> setBufferSize;
 };
 
 class ControlServer {

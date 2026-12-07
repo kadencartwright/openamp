@@ -116,6 +116,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   ReceivedPorts: { ports: Schema.Unknown },
   PressedConnect: { from: Schema.String, to: Schema.String, disconnect: Schema.Boolean },
   PressedBlockSize: { size: Schema.Number },
+  PressedHostBuffer: { frames: Schema.NullOr(Schema.Number) },
+  PressedResetDsp: {},
   PressedLearn: { target: Schema.NullOr(MidiTargetSchema) },
   PressedRemoveMapping: { id: Schema.String },
   PressedDismissNotice: {},

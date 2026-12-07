@@ -78,9 +78,20 @@ const Session = Schema.Struct({
   scenes: Schema.Array(P.Scene),
   graph: Schema.NullOr(P.Graph),
   mode: Schema.optionalKey(P.Mode),
-  stash: Schema.optionalKey(Schema.Struct({ guitar: Schema.optionalKey(Stashed), keys: Schema.optionalKey(Stashed) }))
+  stash: Schema.optionalKey(Schema.Struct({ guitar: Schema.optionalKey(Stashed), keys: Schema.optionalKey(Stashed) })),
+  hostBuffer: Schema.optionalKey(Schema.Struct({
+    guitar: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    keys: Schema.optionalKey(Schema.NullOr(Schema.Number))
+  }))
 })
 type Session = typeof Session.Type
+
+// Host buffer per mode until you pick one in the I/O tab (null: the audio
+// server's own, engine.blockSize under the module). Keys: instruments start
+// many voices at once (a chord with the pedal down) and a keyboard player
+// does not hear a few ms the way a guitarist monitoring through the amp does.
+export const hostBufferChoices = [64, 128, 256, 512, 1024] as const
+const defaultHostBuffer: Record<Mode, number | null> = { guitar: null, keys: 256 }
 
 const LibraryIndex = Schema.Struct({ items: Schema.Array(P.LibraryItem) })
 const MidiFile = Schema.Struct({ mappings: Schema.Array(P.MidiMapping) })
@@ -202,6 +213,10 @@ export const makeRig = Effect.gen(function*() {
   let instruments: Array<{ uri: string; name: string; outputs: number }> = []
   let sfzFiles: Array<{ file: string; name: string }> = []
   const mode = (): Mode => session.mode ?? "guitar"
+  const bufferFor = (m: Mode): number | null => {
+    const set = session.hostBuffer?.[m]
+    return set === undefined ? defaultHostBuffer[m] : set
+  }
 
   const loadTemplates = Effect.promise(async (): Promise<Array<Template>> => {
     const files = (await fs.readdir(cfg.graphsDir).catch(() => [] as Array<string>)).filter((f) => f.endsWith(".json"))
@@ -258,6 +273,7 @@ export const makeRig = Effect.gen(function*() {
     presets,
     templates: templates.map(({ id, mode, name }) => ({ id, name, mode })),
     instruments,
+    hostBuffer: { guitar: bufferFor("guitar"), keys: bufferFor("keys") },
     sfz: { dirs: cfg.sfzDirs, files: sfzFiles },
     catalog,
     library,
@@ -281,6 +297,18 @@ export const makeRig = Effect.gen(function*() {
 
   // ------------------------------------------------------------ engine helpers
   const call = (cmd: string, args?: Record<string, unknown>) => engine.call(cmd, args).pipe(Effect.mapError(fromEngine))
+
+  // Ask the audio server for the current mode's buffer. Backends without
+  // buffer control (virtual) just say so; that is not an error for the rig.
+  let bufferAsked: number | undefined
+  const applyBuffer = Effect.suspend(() => {
+    const frames = bufferFor(mode()) ?? 0
+    if (frames === bufferAsked) return Effect.void
+    return call("host_buffer", { frames }).pipe(
+      Effect.tap(() => Effect.sync(() => (bufferAsked = frames))),
+      Effect.catch((e: RigError) => Effect.logDebug(`host buffer ${frames}: ${e.message}`))
+    )
+  })
 
   const decode = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, value: unknown, what: string) =>
     Effect.try({
@@ -392,6 +420,8 @@ export const makeRig = Effect.gen(function*() {
       yield* refresh
     }
     if (session.scenes.length === 0) session.scenes = defaultScenes(graph)
+    bufferAsked = undefined  // a restarted engine starts with no request
+    yield* applyBuffer
     yield* touch(false)
   }).pipe(
     Effect.catch((e: RigError) =>
@@ -511,10 +541,11 @@ export const makeRig = Effect.gen(function*() {
       scenes: session.scenes,
       graph: specFromState(graph)
     }
-    return Effect.sync(() => {
+    return Effect.gen(function*() {
       const { [to]: _, ...rest } = session.stash ?? {}
       session.stash = { ...rest, [from]: kept }
       session.mode = to
+      yield* applyBuffer
     })
   }
 
@@ -885,6 +916,16 @@ export const makeRig = Effect.gen(function*() {
         case "ScanSfz":
           yield* scanSfz
           return yield* publish
+        case "SetHostBuffer": {
+          if (req.frames !== null && !(hostBufferChoices as ReadonlyArray<number>).includes(req.frames))
+            return yield* fail(`buffer must be one of ${hostBufferChoices.join(", ")}`)
+          session.hostBuffer = { ...session.hostBuffer, [mode()]: req.frames }
+          yield* applyBuffer
+          return yield* touch(false)
+        }
+        case "ResetDsp":
+          yield* call("reset_dsp")
+          return
         case "SetNodeFile": {
           // Only files the scan found: the UI can't make the engine open anything else.
           yield* scanSfz

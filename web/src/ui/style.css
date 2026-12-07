@@ -400,3 +400,8 @@ button.lib-main { justify-content: center; }
 .tuner-strip.in-tune { background: #12291b; border-color: #36c26b; }
 .tuner-strip.in-tune .tuner-read { color: #7bd88f; }
 .stage-side .stage-out { flex: 0.8; }
+.dsp { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dsp th, .dsp td { padding: 4px 6px; text-align: right; }
+.dsp th:first-child, .dsp td:first-child { text-align: left; }
+.dsp th { color: var(--dim); font-weight: normal; font-size: 12px; }
+.dsp tr.bad td { color: #ff8a7a; }

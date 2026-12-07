@@ -119,3 +119,40 @@ TEST_CASE("Control socket: commands, errors, permissions, telemetry events") {
   CHECK(ev["data"]["nodes"].contains("amp"));
   srv.stop();
 }
+
+TEST_CASE("Control socket: host_buffer goes to the backend, reset_dsp clears the per-block peaks") {
+  Engine e(testConfig());
+  e.graph().apply(json::parse(R"({"nodes":[{"id":"in","type":"input"},{"id":"eq","type":"eq"},{"id":"out","type":"output"}],
+    "edges":[{"from":"in:0","to":"eq:0"},{"from":"eq:0","to":"out:0"}]})"));
+  {
+    const std::string path = (tmpDir() / "ctl-nobuf.sock").string();
+    ControlServer srv(e, path);  // a backend without buffer control (virtual)
+    srv.start();
+    Client c(path);
+    auto r = c.call({{"cmd", "host_buffer"}, {"frames", 256}});
+    CHECK(r["ok"] == false);
+    CHECK(r["error"].get<std::string>().find("cannot change the host buffer") != std::string::npos);
+    srv.stop();
+  }
+  std::vector<int> asked;
+  BackendHooks hooks;
+  hooks.setBufferSize = [&](int f) {
+    asked.push_back(f);
+    return json{{"requested", f}};
+  };
+  const std::string path = (tmpDir() / "ctl-buf.sock").string();
+  ControlServer srv(e, path, hooks);
+  srv.start();
+  Client c(path);
+  CHECK(c.call({{"cmd", "host_buffer"}, {"frames", 256}})["result"]["requested"] == 256);
+  CHECK(c.call({{"cmd", "host_buffer"}, {"frames", 0}})["ok"] == true);
+  CHECK(c.call({{"cmd", "host_buffer"}, {"frames", "big"}})["ok"] == false);
+  CHECK(asked == std::vector<int>{256, 0});
+
+  e.graph().node("eq")->dsp.nsPeak = 5000;
+  e.graph().node("eq")->dsp.overruns = 3;
+  CHECK(c.call({{"cmd", "reset_dsp"}})["ok"] == true);
+  CHECK(e.graph().node("eq")->dsp.nsPeak == 0);
+  CHECK(e.graph().node("eq")->dsp.overruns == 0);
+  srv.stop();
+}

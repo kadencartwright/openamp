@@ -170,6 +170,9 @@ if [ "$(state "any(i['uri'].endswith('mda/Piano') for i in s['instruments'])")" 
   rpc '{"_tag":"SetMode","mode":"keys"}' | grep -q '"ok":true' || fail "switch to keys: $(rpc '{"_tag":"SetMode","mode":"keys"}')"
   keys_saved() { [ "$(state "s['preset']['mode'], s['preset']['name'], s['preset']['id'] is not None")" = 'keys Sunday P&W Keys True' ]; }
   waitfor 5 keys_saved || fail "keys rig not loaded and saved: $(state "s['preset']['mode'], s['preset']['name'], s['preset']['id']")"
+  # Keys asks the server for 256-frame periods; Guitar later restores 128.
+  host_is() { [ "$(tele "t['host_block']")" = "$1" ]; }
+  waitfor 5 host_is 256 || fail "keys mode did not get a 256 buffer: $(tele "t['host_block']")"
   [ "$(state "[p['mode'] for p in s['presets'] if p['name'] == 'Sunday P&W Keys']")" = "['keys']" ] || fail "keys preset not listed"
   # jack_midiseq plays middle C every 250 ms: the piano (scene PNO) sounds.
   waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"piano\"][\"peaks\"]) > 1e-3 and max(t[\"outputs\"][0][\"peak\"], 0) > 1e-3)')\" = True ]" ||
@@ -178,6 +181,8 @@ if [ "$(state "any(i['uri'].endswith('mda/Piano') for i in s['instruments'])")" 
   waitfor 10 sh -c "[ \"\$('$ENGINE_BIN/openamp-ctl' --socket '$work/e.sock' telemetry | python3 -c 'import json,sys; t=json.load(sys.stdin); print(max(t[\"nodes\"][\"organ\"][\"peaks\"]) > 1e-3)')\" = True ]" ||
     fail "the organ (setBfree, LV2 worker) did not play: $(tele "t['nodes'].get('organ')")"
   [ "$(tele "t['rt_allocations']")" = 0 ] || fail "allocations on the audio thread in keys mode"
+  [ "$(tele "t['nodes']['organ']['dsp_peak_us'] > 0 and t['nodes']['organ']['overruns'] >= 0")" = True ] ||
+    fail "no per-block DSP time for the organ: $(tele "t['nodes'].get('organ')")"
   if [ "$(state "any(i['uri'] == 'http://sfztools.github.io/sfizz' for i in s['instruments'])")" = True ]; then
     # An SFZ named like the Salamander grand appears in the SFZ folder: a new
     # rig from the template plays it in sfizz instead of mda Piano.
@@ -203,6 +208,7 @@ w.writeframes(b"".join(struct.pack("<h",int(12000*math.sin(2*math.pi*261.63*i/48
   guitar_back() { [ "$(state "s['preset']['mode'], any(n['id'] == 'gain' for n in s['graph']['nodes'])")" = 'guitar True' ]; }
   waitfor 5 guitar_back ||
     fail "the guitar rig (with its inserted gain block) did not come back: $(state "s['preset']")"
+  waitfor 5 host_is 128 || fail "guitar mode did not restore the 128 buffer: $(tele "t['host_block']")"
 elif [ "${KEYS_REQUIRED:-0}" = 1 ]; then
   fail "no LV2 instruments (mda Piano) on LV2_PATH"
 else

@@ -73,6 +73,9 @@ class CompiledGraph {
 
   // RT. `ev` / `count`: the block's MIDI (frames within the block), for instruments.
   void process(int n, const MidiEvent* ev = nullptr, int count = 0) noexcept;
+  // RT, once per engine period: if the period overran (`overran`), the block
+  // that took the most time in it gets the blame; then the period times reset.
+  void endPeriod(bool overran) noexcept;
   float* inputChannel(int c) noexcept { return c < int(inputBufs_.size()) ? inputBufs_[c] : nullptr; }
   const float* outputChannel(int c) const noexcept { return c < int(outputBufs_.size()) ? outputBufs_[c] : nullptr; }
   int blockSize() const noexcept { return block_; }

@@ -123,9 +123,19 @@ export const Telemetry = Schema.Struct({
   outputs: Schema.optionalKey(Schema.Array(Meter)),
   output_overs: Schema.optionalKey(Schema.Array(Schema.Number)),
   // Per-node output peaks; compressors also report gain reduction (dB).
+  // DSP time per block (µs): average and worst since the last telemetry,
+  // peak since reset_dsp; `overruns`: periods over the deadline in which
+  // this block took the most time.
   nodes: Schema.optionalKey(Schema.Record(
     Schema.String,
-    Schema.Struct({ peaks: Schema.Array(Schema.Number), gr_db: Schema.optionalKey(Schema.Number) })
+    Schema.Struct({
+      peaks: Schema.Array(Schema.Number),
+      gr_db: Schema.optionalKey(Schema.Number),
+      dsp_avg_us: Schema.optionalKey(Schema.Number),
+      dsp_max_us: Schema.optionalKey(Schema.Number),
+      dsp_peak_us: Schema.optionalKey(Schema.Number),
+      overruns: Schema.optionalKey(Schema.Number)
+    })
   )),
   // Present while the tuner is on (the engine mutes the output meanwhile).
   tuner: Schema.optionalKey(Schema.NullOr(TunerReading))
@@ -243,6 +253,9 @@ export const RigState = Schema.Struct({
   templates: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, mode: Mode })),
   // Installed LV2 instruments the engine can host ("+ Add" in keys mode).
   instruments: Schema.Array(Schema.Struct({ uri: Schema.String, name: Schema.String, outputs: Schema.Number })),
+  // The host buffer (frames) each mode asks the audio server for; null =
+  // the server's own (engine.blockSize under the NixOS module).
+  hostBuffer: Schema.Struct({ guitar: Schema.NullOr(Schema.Number), keys: Schema.NullOr(Schema.Number) }),
   // SFZ instruments found in the SFZ folders (for sfizz blocks).
   sfz: Schema.Struct({
     dirs: Schema.Array(Schema.String),
@@ -280,6 +293,9 @@ export const Rpc = Schema.Union([
   // The file a block loads (an SFZ instrument for sfizz): one found by ScanSfz.
   Schema.TaggedStruct("SetNodeFile", { node: Schema.String, file: Schema.String }),
   Schema.TaggedStruct("ScanSfz", {}),
+  // For the current mode; null = the server's own buffer.
+  Schema.TaggedStruct("SetHostBuffer", { frames: Schema.NullOr(Schema.Number) }),
+  Schema.TaggedStruct("ResetDsp", {}),
   Schema.TaggedStruct("Tap", { node: Schema.String }),
   Schema.TaggedStruct("Mute", { on: Schema.Boolean }),
   Schema.TaggedStruct("Tuner", { on: Schema.Boolean }),

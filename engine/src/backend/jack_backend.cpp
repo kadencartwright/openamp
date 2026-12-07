@@ -290,6 +290,7 @@ json JackBackend::status() const {
          {"client", client_ ? jack_get_client_name(client_) : ""},
          {"sample_rate", sampleRate_},
          {"buffer_size", bufferSize_.load()},
+         {"requested_buffer", requestedBuffer_.load()},
          {"xruns", xruns_.load()},
          {"server_shutdown", shutdown_.load()},
          {"autoconnect", [this] {
@@ -355,9 +356,27 @@ json JackBackend::connect(const json& req) {
   return json{{"from", from}, {"to", to}, {"connected", !req.value("disconnect", false)}};
 }
 
+json JackBackend::setBufferSize(int frames) {
+  if (!client_) throw std::runtime_error("not connected to JACK");
+  if (frames != 0 && (frames < 16 || frames > 4096 || (frames & (frames - 1)) != 0))
+    throw std::runtime_error("buffer size must be a power of two from 16 to 4096 (0: the server's own)");
+  const bool pipewire = std::string(jack_get_version_string()).find("PipeWire") != std::string::npos;
+  int n = frames;
+  if (!pipewire) {
+    if (frames != 0 && requestedBuffer_ == 0) bufferBeforeRequest_ = bufferSize_.load();
+    if (frames == 0) n = requestedBuffer_ != 0 ? bufferBeforeRequest_ : 0;
+  }
+  if (n != 0 || pipewire) {
+    if (const int rc = jack_set_buffer_size(client_, jack_nframes_t(n)); rc != 0)
+      throw std::runtime_error("the server refused buffer size " + std::to_string(n) + " (" + std::to_string(rc) + ")");
+  }
+  requestedBuffer_ = frames;
+  return json{{"requested", frames}, {"buffer_size", bufferSize_.load()}};
+}
+
 BackendHooks JackBackend::hooks() {
   return BackendHooks{[this] { return status(); }, [this] { return listPorts(); },
-                      [this](const json& r) { return connect(r); }};
+                      [this](const json& r) { return connect(r); }, [this](int f) { return setBufferSize(f); }};
 }
 
 }  // namespace openamp

@@ -257,7 +257,7 @@ State (presets, imported models/IRs, MIDI map, session) lives in
   - The block's info shows the capture level, the calibration applied and
     what the capture includes: *amp + cab* (turn the Cabinet IR off), *amp
     only* (load a cab IR after it) or *pedal* (put it before the amp).
-- **I/O tab:** the engine's JACK ports and their connections, with buttons to connect and disconnect them. Block size 32/64/128 (rebuilds the engine plan live).
+- **I/O tab:** the engine's JACK ports and their connections, with buttons to connect and disconnect them. **Host buffer** per mode (Server, 64 to 1024: what OpenAmp asks PipeWire/JACK for; keys mode starts at 256). Block size 32/64/128 (the engine's internal block; rebuilds the plan live). **DSP per block:** each block's average and peak time per call and its overruns (periods that ran out of time with this block the slowest), with Reset.
 - **MIDI tab:**
   - Map CC, PC or note messages to a parameter, bypass, scene, preset or mute.
   - "Learn" takes the next incoming message.
@@ -421,6 +421,18 @@ block's editor) lists the pad and the LV2 instruments the engine can load. A
 new instrument joins the others and feeds the same chain. The engine finds
 LV2 plugins from `engine.lv2Plugins` (default `mda_lv2`, `setbfree` and
 `sfizz-ui`, all in nixpkgs), `~/.lv2` and the system and user profiles.
+
+**Buffer in keys mode.** Keys mode asks PipeWire for 256-frame periods
+(5.3 ms at 48 kHz) instead of the guitar's 64. A chord with the sustain pedal
+down starts dozens of sampled voices in one period: at 64 frames (1.33 ms)
+that occasionally took longer than the period on the Z16 and crackled. The
+request is OpenAmp's own (PipeWire's `node.force-quantum` on the engine's
+node), so it applies only while OpenAmp runs and other apps keep their
+settings. Change it in the I/O tab ("Host buffer (keys mode)": Server, 64 to
+1024); each mode remembers its own choice, and Guitar keeps the server's
+(`engine.blockSize`) unless you pick one. The I/O tab's **DSP per block**
+table shows which block costs what and which one was the slowest each time a
+period ran out of time.
 
 **Footswitches in keys mode.** Scenes, block switches and tap tempo map in
 the MIDI tab as for guitar. A mapping on a **note** message also fires when
@@ -619,7 +631,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `desktopEntry` | `true` | an "OpenAmp" entry in the app launcher (fuzzel, rofi, GNOME...): starts the services if needed and opens the UI in its own window (Chromium-family `--app`), else the default browser |
 | `engine.backend` | `"jack"` | `jack` (PipeWire's JACK, or a real jackd) or `virtual` (no hardware: demos, CI, VM tests) |
 | `engine.sampleRate` | `48000` | rate the engine runs the PipeWire graph at. Set it to a fixed-rate interface's own rate (e.g. `44100` for a Mooer GE150 Pro Li); NAM captures then run at their 48 kHz training rate behind a resampler (~0.6 ms), and the rate is added to PipeWire's allowed rates. A rate change while running restarts the engine |
-| `engine.blockSize` | `64` | `32`, `64`, `128` or `256`; engine block and the PipeWire quantum requested for the engine only |
+| `engine.blockSize` | `64` | `32`, `64`, `128` or `256`; engine block and the PipeWire quantum requested for the engine only (keys mode asks for 256 instead, changeable per mode in the I/O tab) |
 | `engine.jackClientName` | `"openamp"` | JACK client name |
 | `engine.connectInputs` | Scarlett input regex | default sources per engine input (the last-used routing wins); `~` prefix = regex, `\|` joins several |
 | `engine.connectOutputs` | Scarlett line outs 1/2 | default destinations per engine output (the last-used routing wins) |
@@ -685,7 +697,7 @@ a restricted set of address families.
 - **NaN/Inf containment:** every node's output is checked. Non-finite samples become silence before they reach a downstream feedback state (delay or reverb lines, the DC blocker) or the DAC, and they are counted (`non_finite` in telemetry).
 - **Bounded gain and IR length:** NAM loudness normalisation is limited to ±18 dB, and IRs are truncated at 2 s, which keeps the convolution cost bounded at 32 frames.
 - **Transactional graph changes:** a graph is swapped in only at a host-period boundary, and only if its block divides the period. A rejected `set_graph` leaves the live parameters untouched. A rebuild changes the engine's block size only once the new plan exists. An asset that no longer loads becomes a warning (that block stays empty) instead of silencing the rig. A host buffer size that cannot be served is reported once and is not retried in a loop.
-- **Telemetry** (30 Hz): DSP average and maximum per window, load percentage and histogram, xruns, deadline misses, bad block sizes, RT allocations, per-node and per-channel peaks and clips, plus the JACK-reported port latency.
+- **Telemetry** (30 Hz): DSP average and maximum per window, load percentage and histogram, xruns, deadline misses, bad block sizes, RT allocations, per-node and per-channel peaks and clips, per-node DSP time (average and worst per window, peak and overrun blame until `reset_dsp`), plus the JACK-reported port latency.
 - **Backends** (`backend.h`):
   - **JACK:** PipeWire or jackd. Regex autoconnect, rerun on hotplug. MIDI in. Exit code 3 if the server goes away, so systemd restarts the engine.
   - **Virtual:** wall-clock-paced synthetic or WAV input, optional recording.
@@ -731,7 +743,7 @@ nix build .#checks.x86_64-linux.nixos-module -L  # NixOS VM test of the module
 
 Coverage:
 
-- **Engine** (104 test cases / 2,638 assertions, all passing, plus one that needs a sample library; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
+- **Engine** (107 test cases / 2,663 assertions, all passing, plus one that needs a sample library; the 44 cases before the pedal blocks were also run clean under AddressSanitizer + UBSan):
   - **Real-time and swaps:** SPSC and retire queues. RT allocation counting. Silence until a graph exists, then startup mute and fade-in. Structural swaps that are click-free and allocation-free. Rebuilds that keep live parameter, bypass and asset changes.
   - **Host buffer handling:** bit-exact sub-blocking. Bad host blocks are silenced and trigger a rebuild. A running engine adopts the rebuilt plan.
   - **Remembered routing:** a never-routed port keeps its default; re-routing replaces the memory (also while the old device is unplugged); an unplugged device is kept, also beside a mirror; a deliberate disconnect is remembered, down to "nothing"; the file round-trips, and messy or broken files are cleaned up or ignored.
@@ -754,9 +766,11 @@ Coverage:
   - **Pedal blocks:** Drive is level-compensated on a guitar signal, gains harmonics with drive, crunch is asymmetric (even harmonics), mid boost tilts toward the mids, and aliases sit about 40 dB below the signal. Chorus at mix 0 is transparent and makes a mono input stereo. Delay sync puts a dotted eighth at 100 BPM exactly at 450 ms. Every template in `engine/graphs` builds with real assets and plays finite audio within ±1.0 with all blocks on.
   - **Regression tests for the review findings:** graph handoff only at period boundaries, and only for plans that fit; invalid rebuild sizes; rebuild with a vanished asset; rejected graphs leave live parameters alone; NaN/Inf containment; bounded NAM normalisation.
   - **Keys:** MIDI reaches instruments sample-accurately (a note at frame 200 of a 256-frame period with 64-frame blocks starts exactly there); switching an instrument off while a key is down rings the note out over its release with no step, then silence, and nothing hangs when it comes back. The MIDI zone keeps a note-off with its note when Transpose changes in between, filters channel and key range, and its all-notes-off ends what is held, then sustain and notes on every channel. The pad plays the note it is given (a semitone away is 25 dB down), chords, Transpose; Swell, Release, the sustain pedal and expression (level ∝ value²) do what they say; 20 notes on 16 voices steal without clicks; stereo; no allocations. The LV2 host: mda ePiano plays middle C from MIDI, presets load by name and through the Preset choice, Transpose and the key range apply; setBfree's organ starts through the LV2 worker and plays; no allocations. sfizz loads an SFZ given as the block's file (a sample with its key centre on middle C, played as E4, comes out at the transposed pitch 25 dB above the others), its lists (Polyphony) are choices, a missing file is reported and a plugin that loads no files refuses one. With `OPENAMP_TEST_SFZ=<file.sfz>` a further test loads a real instrument and reports load time, level and DSP time (the Salamander numbers above). The Sunday P&W Keys template plays each instrument from MIDI with no allocations, peaks under −3 dBFS and every instrument within 6 dB of the others.
-  - **Interfaces:** LV2 hosting (swh plugins; mda, setBfree and sfizz instruments). The control socket (commands, errors, 0600 permissions).
+  - **Interfaces:** LV2 hosting (swh plugins; mda, setBfree and sfizz instruments). The control socket (commands, errors, 0600 permissions; `host_buffer` reaches the backend, or is refused by one without buffer control; `reset_dsp`).
+  - **DSP per block:** every block reports its average, worst and peak time per call (a reverb costs more than an EQ); a telemetry read takes the window values and leaves the peak until reset; a period over its deadline is blamed on the block that took the most of it, an on-time one on none.
   - **Stress:** a free-running audio thread against a control thread. It sweeps every parameter to its min/max, flaps bypass and mute, hot-swaps models and IRs, applies random structural graphs and rebuilds. One run came to ≈ 750k blocks, 51 structural swaps, 226 asset swaps and 13.9k parameter writes, with 0 RT allocations, no NaN/Inf, and |out| ≤ 1.0.
-- **Web** (88 tests):
+- **Web** (92 tests):
+  - **I/O tab:** the host buffer row shows the current mode's choice (keys: 256 until changed) and is hidden on a backend without buffer control; choosing one sends `SetHostBuffer`; the DSP table lists the blocks blamed for overruns first, then by peak, and Reset sends `ResetDsp`.
   - **SFZ instruments:** names from file names ("Salamander Grand Piano V3"), the folder setting (`~` expanded, repeatable), patterns, a template taking its preferred instrument when the file is there and keeping its own when not; an sfizz tile shows the instrument, "no SFZ file" or "file missing"; Choose SFZ… lists the files and sends `SetNodeFile` for the block.
   - **Keys mode:** adding an instrument alongside the others (a mono one feeds both sides; the first one in a guitar rig goes where the input feeds); which mode a rig is for; note names (C4 = 60) and ±semitones; an instrument tile shows its preset ("Concert" on the Piano block) or its key range; the toggle sends `SetMode`; the preset arrows only step through the current mode's presets; no tuner button in keys mode; "+ Add instrument" lists the pad and the LV2 instruments; long choice lists (the 53 JX10 presets, the 17 MIDI channels) are drop-down lists.
   - **Pedalboard and knobs:** dragging a knob 44 px up adds 20 % (5 % with Shift), jitter under 4 px sends nothing, a tap without a turn opens the knob's options, a drag whose knob disappears (tab, block or preset change) is dropped; per-scene values are marked and the active scene is read from the live rig (its stored copy only updates when you switch away); scene summaries; which blocks get stage footswitches; mono vs stereo wiring; tile values (the delay's synced echo time); the compressor's ratio, tile values and gain-reduction meter; the octave's voices subtitle; the tape echo's tile (echo time, heads or note value), its echo graph with several heads, tap tempo finding it and its tempo kept out of scenes, Repeats past 100 % shown as a percentage.
@@ -769,7 +783,7 @@ Coverage:
   - A chain edit and a parameter change through the UI API.
   - `AssignAssets` (the picker's one-step load) applies its switches and writes them into every scene (a scene change doesn't undo them), and rejects the whole request, changing nothing, if a block or library item is unknown (an engine failure part-way restores the files already swapped); `SetFavourite` refuses a missing item.
   - MIDI note → scene, with the MIDI source hot-plugged.
-  - Keys mode: the toggle creates and saves Sunday P&W Keys; the hot-plugged MIDI source plays the piano (mda) and, in the ORG scene, the organ (setBfree, through the LV2 worker) through JACK with no allocations; with an SFZ named like the Salamander in the SFZ folder, a new rig from the template plays it in sfizz from MIDI, no allocations; Guitar brings back the guitar rig with its inserted block.
+  - Keys mode: the toggle creates and saves Sunday P&W Keys; the hot-plugged MIDI source plays the piano (mda) and, in the ORG scene, the organ (setBfree, through the LV2 worker) through JACK with no allocations; with an SFZ named like the Salamander in the SFZ folder, a new rig from the template plays it in sfizz from MIDI, no allocations; keys mode switches jackd to 256-frame periods and the organ reports its DSP time; Guitar brings back the guitar rig with its inserted block and the 128-frame periods it had.
   - `jack_bufsize` 64→32 triggers an automatic rebuild, then 128 is served by sub-blocking.
   - `rt_allocations` stays 0.
   - The engine is killed and restarted, and the session (with the inserted block) is restored.
@@ -848,7 +862,8 @@ These cannot run without the laptop and the 2i2. Run them after installing.
 
    It passes when there are 0 xruns, 0 deadline misses and 0 RT allocations,
    and no telemetry window goes over 60% load. Watch `pw-top` in parallel; its
-   ERR column should stay 0. If it fails, first try `engine.blockSize = 128`. If
+   ERR column should stay 0. The I/O tab's DSP per block table names the
+   block that was slowest when a period overran. If it fails, first try `engine.blockSize = 128`. If
    it fails at 64 but you want 64, enable `realtime.specialisation` and repeat on
    the `openamp-live` boot entry.
 

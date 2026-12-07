@@ -78,7 +78,7 @@ void ControlServer::stop() {
 
 bool ControlServer::isFast(const std::string& cmd) const {
   static const char* fast[] = {"ping", "status", "telemetry", "set_param", "set_params", "set_bypass", "mute", "tuner",
-                               "subscribe", "get_graph", "describe", "catalog", "ports", "connect"};
+                               "subscribe", "get_graph", "describe", "catalog", "ports", "connect", "reset_dsp"};
   for (const char* f : fast)
     if (cmd == f) return true;
   return false;
@@ -217,7 +217,20 @@ json ControlServer::dispatch(const json& req) {
     if (!hooks_.connect) throw std::runtime_error("backend does not support connections");
     return hooks_.connect(req);
   }
+  if (cmd == "reset_dsp") {  // per-block DSP peaks and overrun counts start again
+    for (const auto& n : gm.nodes()) {
+      n->dsp.nsPeak.store(0, std::memory_order_relaxed);
+      n->dsp.overruns.store(0, std::memory_order_relaxed);
+    }
+    return json{{"reset", true}};
+  }
   // ---- slow commands (worker thread)
+  if (cmd == "host_buffer") {
+    if (!hooks_.setBufferSize) throw std::runtime_error("this backend cannot change the host buffer");
+    const json f = req.value("frames", json(0));
+    if (!f.is_number_integer()) throw std::runtime_error("frames must be an integer");
+    return hooks_.setBufferSize(f.get<int>());
+  }
   if (cmd == "set_graph") {
     auto r = gm.apply(req.value("graph", json()), req.value("lenient_assets", false));
     return json{{"generation", r.generation}, {"warnings", r.warnings}, {"created", r.created},
