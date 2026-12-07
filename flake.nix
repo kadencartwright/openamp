@@ -109,7 +109,7 @@
               socat
               jq
             ];
-            OPENAMP_NAM_SRC = "${nam-core}";
+            OPENAMP_NAM_SRC = "${self.packages.${system}.openamp-engine.namSource}";
             LV2_PATH = "${pkgs.swh_lv2}/lib/lv2:${pkgs.mda_lv2}/lib/lv2:${pkgs.setbfree}/lib/lv2:${pkgs.sfizz-ui}/lib/lv2";
             shellHook = ''
               echo "openamp dev shell: NAM core at $OPENAMP_NAM_SRC"

@@ -286,7 +286,8 @@ in
         description = ''
           Build the engine with `-march=<value>` (rebuilds it locally). The
           Ryzen 7940HS supports `x86-64-v4`; `x86-64-v3` (AVX2/FMA) is a safe
-          choice. null keeps the portable binary from the cache.
+          choice, and it (or higher) turns on NAM's A2 planar kernels: A2 amps
+          run about 3x faster. null builds the portable binary.
         '';
       };
       extraArgs = mkOption {

@@ -38,7 +38,7 @@ if(OPENAMP_MARCH)
   list(APPEND OPENAMP_OPT_FLAGS -march=${OPENAMP_MARCH})
 endif()
 
-# ---------------------------------------------------------------- NAM core (upstream, unmodified)
+# ---------------------------------------------------------------- NAM core (upstream + the A2 planar kernels, see nix/patches)
 file(GLOB NAM_SOURCES "${OPENAMP_NAM_SOURCE_DIR}/NAM/*.cpp" "${OPENAMP_NAM_SOURCE_DIR}/NAM/*/*.cpp")
 add_library(nam_core STATIC ${NAM_SOURCES})
 target_include_directories(nam_core SYSTEM PUBLIC

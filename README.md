@@ -105,7 +105,7 @@ input only sees committed files.
      # engine.connectMidi = [ "@hardware" ];      # every USB MIDI keyboard/controller (default)
      # engine.lv2Plugins = with pkgs; [ mda_lv2 setbfree sfizz-ui ];  # keys-mode instruments (default)
      # control.sfzDirs = [ "~/Music/sfz" ];          # where SFZ instruments are found (default)
-     # engine.march = "x86-64-v3";                # local rebuild with AVX2/FMA
+     # engine.march = "x86-64-v3";                # AVX2/FMA: ~3x faster A2 amps (see "NAM speed")
    };
    ```
 
@@ -641,7 +641,7 @@ All options are under `services.openamp`. Defaults are shown.
 | `engine.connectOutputs` | Scarlett line outs 1/2 | default destinations per engine output (the last-used routing wins) |
 | `engine.connectMidi` | `[ "@hardware" ]` | MIDI sources (keyboards, foot controllers) for `midi_in`. Unlike audio, MIDI sources add up: every port the specs match, plus the ones you connected last time. `~regex` = every matching port; `@hardware` = every physical MIDI source except "Midi Through"; `[]` = only what you connect yourself |
 | `engine.lv2Plugins` | `with pkgs; [ mda_lv2 setbfree sfizz-ui ]` | LV2 plugin packages the engine can host (keys-mode instruments); `~/.lv2` and the profiles are searched too |
-| `engine.march` | `null` | build the engine with `-march=…` (e.g. `x86-64-v3`, `x86-64-v4`; local rebuild) |
+| `engine.march` | `null` | build the engine with `-march=…` (e.g. `x86-64-v3`; local rebuild). `x86-64-v3` or higher turns on the A2 planar kernels (about 3× faster A2 amps) |
 | `engine.extraArgs` | `[]` | extra `openamp-engine` flags |
 | `control.listen` | `"127.0.0.1"` | bind address; non-loopback requires `remoteAccess` + `tokenFile` (assertion) |
 | `control.port` | `8484` | UI/API port |
@@ -824,6 +824,32 @@ about 25% of the period on this class of CPU. On the dev box that leaves
 roughly 75% headroom, with room for 32 frames. The laptop has to confirm this
 with the soak test below, under real PipeWire scheduling.
 
+### NAM speed: the A2 planar kernels
+
+NeuralAmpModelerCore is built with the A2 "planar" kernels added
+(`nix/patches/nam-a2-planar.patch`, MIT, from
+[rikkus/OptimisationWorkOnNeuralAmpModelerCore](https://github.com/rikkus/OptimisationWorkOnNeuralAmpModelerCore/tree/x86_64-a2-planar);
+the ARM part is under review upstream as
+[NeuralAmpModelerCore#313](https://github.com/sdatkinson/NeuralAmpModelerCore/pull/313)).
+They replace NAM's A2 fast path where they can run: x86_64 built for AVX2+FMA
+(`engine.march = "x86-64-v3"` or higher) and every 64-bit ARM build. Anywhere
+else they compile to nothing and NAM is unchanged.
+
+Measured on the dev box (Ryzen 9 8945HS, 64-frame blocks, two TONE3000 A2
+captures), per amp:
+
+| Build | A2 full | A2 small (`slim` < 0.5) |
+|---|---|---|
+| Portable (A2 fast path, SSE2) | 54 µs | 22 µs |
+| `x86-64-v3`, A2 fast path | 36 µs | 15 µs |
+| `x86-64-v3`, planar kernels | 16 µs | 2.4 µs |
+
+Output against the portable build: within -130 dB (the same as just building
+for AVX2/FMA, which rounds differently). On ARM (emulated Cortex-A76) the
+planar output is bit-identical to the A2 fast path. A whole worship rig (three
+A2 captures, octave, reverb, all on) went from 20 % to 11 % of the 64-frame
+budget.
+
 Reproduce:
 
 ```sh
@@ -910,6 +936,8 @@ port stays possible without redesign:
 
 - **CPU architecture:**
   - The flake exposes `aarch64-linux` packages, which evaluate.
+  - The A2 planar kernels (see "NAM speed") are on for every 64-bit ARM build;
+    upstream measured 2.2–2.4× on a Pi 500 (Cortex-A76), bit-identical output.
   - Denormal flushing has an AArch64 (FPCR) path.
   - `engine.march` is optional; the default build is portable.
 - **Audio interface:** the `Backend` interface (`engine/src/backend/backend.h`)
