@@ -827,6 +827,15 @@ OPENAMP_MODEL=my.nam OPENAMP_MODEL_B=other.nam OPENAMP_IR=cab.wav \
   nix run .#bench -- --graph engine/graphs/dual-amp.json --blocks 32,64,128 --seconds 20
 ```
 
+Add `--per-node` to list each block's mean and max time and its share of the
+callback. On the worship board (standard A1, 64 frames) the amp model is about
+78% of the work, the reverb about 12% and the cab IR about 6%. The rest is
+under 2% each.
+
+These are back-to-back offline runs with warm caches. Live, with idle gaps
+between callbacks and the power-saving CPU governor, the same graph took about
+twice as long per period on the dev box (virtual backend, 20 s).
+
 ## Tests that need the hardware
 
 These cannot run without the laptop and the 2i2. Run them after installing.
