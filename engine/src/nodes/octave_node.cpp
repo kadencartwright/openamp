@@ -43,18 +43,25 @@ inline Cx conj(Cx a) noexcept { return {a.re, -a.im}; }
 // The square root of a unit phasor nearest `near` (the branch that keeps it
 // continuous); for unit u, ±(1+u)/|1+u| are its two roots.
 inline Cx halfAngle(Cx u, Cx near) noexcept {
-  Cx r{1.f + u.re, u.im};
+  const Cx r{1.f + u.re, u.im};
   const float m = r.re * r.re + r.im * r.im;
-  if (m < 1e-12f) r = {0.f, 1.f};
-  else {
-    const float k = 1.f / std::sqrt(m);
-    r = {r.re * k, r.im * k};
-  }
-  if (r.re * near.re + r.im * near.im < 0.f) r = {-r.re, -r.im};
-  return r;
+  const float k = 1.f / std::sqrt(m);
+  const bool tiny = m < 1e-12f;
+  const Cx s{tiny ? 0.f : r.re * k, tiny ? 1.f : r.im * k};
+  const bool flip = s.re * near.re + s.im * near.im < 0.f;
+  return {flip ? -s.re : s.re, flip ? -s.im : s.im};
 }
 inline Cx principalHalf(Cx u) noexcept { return halfAngle(u, {1.f, 0.f}); }
 }  // namespace
+
+// x86-64: the per-band loops are also built for AVX2 (8 floats at a time)
+// and picked at load time on CPUs that have it; the portable build otherwise
+// only uses SSE2. No FMA in the AVX2 build, so both give the same output.
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__AVX2__)
+#define OPENAMP_OCTAVE_SIMD __attribute__((target_clones("avx2", "default")))
+#else
+#define OPENAMP_OCTAVE_SIMD
+#endif
 
 OctaveNode::OctaveNode(std::string id)
     : Node(std::move(id), "octave", 1, 1,
@@ -79,13 +86,28 @@ void OctaveNode::Bank::prepare(double sr, const Layout& l) {
     ++n;
     f += step;
   }
+  for (int k = 0; k < kMaxBands; ++k) {
+    s1.re[k] = s1.im[k] = z.re[k] = z.im[k] = P.re[k] = P.im[k] = freq.re[k] = freq.im[k] = 0.f;
+    amp[k] = term[k] = 0.f;
+    w.re[k] = h.re[k] = q.re[k] = 1.f;
+    w.im[k] = h.im[k] = q.im[k] = 0.f;
+    pole.re[k] = pole.im[k] = unitPole.im[k] = 0.f;
+    unitPole.re[k] = gainIn[k] = invGain2[k] = 1.f;
+    up1Mask[k] = up2Mask[k] = 0.f;
+    dir[k] = 0;
+    peak[k] = k;
+  }
   for (int k = 0; k < n; ++k) {
     const double r = std::exp(-M_PI * (bw[k] / kCascadeBw) / sr), ang = kTwoPi * fc[k] / sr;
-    pole[k] = {float(r * std::cos(ang)), float(r * std::sin(ang))};
-    gainIn[k] = float(1.0 - r);  // each stage unity at the band centre
-    s1[k] = z[k] = P[k] = freq[k] = {0.f, 0.f};
-    amp[k] = 0.f;
-    w[k] = h[k] = q[k] = {1.f, 0.f};
+    const float pr = float(r * std::cos(ang)), pi = float(r * std::sin(ang));
+    pole.re[k] = pr;
+    pole.im[k] = pi;
+    const float pm = std::sqrt(pr * pr + pi * pi);
+    unitPole.re[k] = pr / pm;
+    unitPole.im[k] = pi / pm;
+    const float g = float(1.0 - r);  // each stage unity at the band centre
+    gainIn[k] = g;
+    invGain2[k] = 1.f / (g * g);
     // Up-shifted bands fade out between 0.40 and 0.45 fs.
     auto fade = [&](double f) { return float(std::clamp((0.45 * sr - f) / (0.05 * sr), 0.0, 1.0)); };
     up1Mask[k] = fade(2.0 * fc[k]);
@@ -104,55 +126,72 @@ void OctaveNode::Bank::mapTo(const Bank& other) {
   }
 }
 
+// The per-band loops below are written without branches (both sides worked
+// out, then picked) so the compiler vectorises them; the results are the same
+// as the branching form, bit for bit.
+
 // Two cascaded complex one-poles per band. Each band's partial estimate
 // P = z / H(ω̂), with ω̂ the band's instantaneous frequency (from z's phase
 // advance), so P has the partial's own amplitude and phase wherever it sits.
+OPENAMP_OCTAVE_SIMD
 void OctaveNode::Bank::analyse(float s) noexcept {
+  const float as = ampSmooth, fs1 = 1.f - freqSmooth;
   for (int k = 0; k < n; ++k) {
-    const Cx p{pole[k].re, pole[k].im}, a1{s1[k].re, s1[k].im}, zo{z[k].re, z[k].im};
+    const Cx p{pole.re[k], pole.im[k]}, a1{s1.re[k], s1.im[k]}, zo{z.re[k], z.im[k]};
     const float g = gainIn[k];
     const Cx n1{g * s + p.re * a1.re - p.im * a1.im, p.re * a1.im + p.im * a1.re};
     const Cx nz{g * n1.re + p.re * zo.re - p.im * zo.im, g * n1.im + p.re * zo.im + p.im * zo.re};
-    s1[k] = {n1.re, n1.im};
-    z[k] = {nz.re, nz.im};
+    s1.re[k] = n1.re;
+    s1.im[k] = n1.im;
+    z.re[k] = nz.re;
+    z.im[k] = nz.im;
     const float a2 = nz.re * nz.re + nz.im * nz.im;
-    amp[k] = a2 + ampSmooth * (amp[k] - a2);  // smoothed power: only compared
+    amp[k] = a2 + as * (amp[k] - a2);  // smoothed power: only compared
     // e^{jω̂}: the smoothed, level-weighted phase advance z·conj(z_prev).
     const Cx adv = mulConj(nz, zo);
-    const Cx acc{freq[k].re + (1.f - freqSmooth) * (adv.re - freq[k].re),
-                 freq[k].im + (1.f - freqSmooth) * (adv.im - freq[k].im)};
-    freq[k] = {acc.re, acc.im};
-    Cx e = acc;
-    const float em = e.re * e.re + e.im * e.im;
-    if (em > 1e-36f) {
-      const float k1 = 1.f / std::sqrt(em);
-      e = {e.re * k1, e.im * k1};
-    } else {
-      const float pm = std::sqrt(p.re * p.re + p.im * p.im);
-      e = {p.re / pm, p.im / pm};  // no signal yet: the band centre
-    }
+    const Cx acc{freq.re[k] + fs1 * (adv.re - freq.re[k]), freq.im[k] + fs1 * (adv.im - freq.im[k])};
+    freq.re[k] = acc.re;
+    freq.im[k] = acc.im;
+    // No signal yet: the band centre.
+    const float em = acc.re * acc.re + acc.im * acc.im;
+    const float k1 = 1.f / std::sqrt(em);
+    const bool live = em > 1e-36f;
+    const float ur = unitPole.re[k], ui = unitPole.im[k];
+    const Cx e{live ? acc.re * k1 : ur, live ? acc.im * k1 : ui};
     // D = 1 - pole·e^{-jω̂}; 1/H(ω̂) = D² / g².
     const Cx pe = mulConj(p, e);
     const Cx D{1.f - pe.re, -pe.im};
     Cx corr = mul(D, D);
-    const float inv = 1.f / (g * g);
+    const float inv = invGain2[k];
     corr = {corr.re * inv, corr.im * inv};
     const float cm = std::sqrt(corr.re * corr.re + corr.im * corr.im);
-    if (cm > kMaxCorrection) corr = {corr.re * kMaxCorrection / cm, corr.im * kMaxCorrection / cm};
+    const bool clip = cm > kMaxCorrection;
+    corr = {clip ? corr.re * kMaxCorrection / cm : corr.re, clip ? corr.im * kMaxCorrection / cm : corr.im};
     const Cx Pk = mul(nz, corr);
-    P[k] = {Pk.re, Pk.im};
+    P.re[k] = Pk.re;
+    P.im[k] = Pk.im;
     const float pa = std::sqrt(Pk.re * Pk.re + Pk.im * Pk.im);
-    if (pa > 1e-12f) w[k] = {Pk.re / pa, Pk.im / pa};
+    // w = P / |P|, or unchanged while P is ~0. (Written as one division of
+    // picked operands: the compiler turns "keep the old value" into a
+    // conditional store, which doesn't vectorise.)
+    const bool some = pa > 1e-12f;
+    const float den = some ? pa : 1.f;
+    w.re[k] = (some ? Pk.re : w.re[k]) / den;
+    w.im[k] = (some ? Pk.im : w.im[k]) / den;
   }
 }
 
 // Each band follows its louder neighbour uphill to a peak.
+OPENAMP_OCTAVE_SIMD
 void OctaveNode::Bank::findPeaks() noexcept {
-  for (int k = 0; k < n; ++k) {
-    const float a = amp[k];
-    const float r = k + 1 < n ? amp[k + 1] : -1.f, l = k > 0 ? amp[k - 1] : -1.f;
-    dir[k] = (r > a && r >= l) ? 1 : (l > a ? -1 : 0);
+  if (n < 2) {
+    if (n == 1) dir[0] = 0, peak[0] = 0;
+    return;
   }
+  auto pick = [](float a, float l, float r) noexcept { return (r > a && r >= l) ? 1 : (l > a ? -1 : 0); };
+  dir[0] = pick(amp[0], -1.f, amp[1]);
+  for (int k = 1; k < n - 1; ++k) dir[k] = pick(amp[k], amp[k - 1], amp[k + 1]);
+  dir[n - 1] = pick(amp[n - 1], amp[n - 2], -1.f);
   for (int k = n - 1; k >= 0; --k)
     if (dir[k] == 0) peak[k] = k;
     else if (dir[k] == 1) peak[k] = peak[k + 1];
@@ -160,12 +199,18 @@ void OctaveNode::Bank::findPeaks() noexcept {
     if (dir[k] == -1) peak[k] = peak[k - 1];
 }
 
+namespace {
+inline Cx cube(Cx c) noexcept { return mul(mul(c, c), c); }
+}  // namespace
+
+OPENAMP_OCTAVE_SIMD
 void OctaveNode::Bank::track(const Bank* align) noexcept {
-  // Peaks follow their half and quarter phase continuously.
+  // Peaks follow their half and quarter phase continuously. (Only a few bands
+  // are peaks at a time: this loop stays scalar.)
   for (int k = 0; k < n; ++k) {
     if (dir[k] != 0) continue;
-    Cx hh = halfAngle({w[k].re, w[k].im}, {h[k].re, h[k].im});
-    Cx qq = halfAngle(hh, {q[k].re, q[k].im});
+    Cx hh = halfAngle({w.re[k], w.im[k]}, {h.re[k], h.im[k]});
+    Cx qq = halfAngle(hh, {q.re[k], q.im[k]});
     if (align) {
       // Take the polarity that makes this bank's octaves of this partial
       // agree with the other bank's at the same frequency. Compared on the
@@ -175,37 +220,63 @@ void OctaveNode::Bank::track(const Bank* align) noexcept {
       // could leave the outputs opposed. h → -h needs q → j·q (q² = h still);
       // q → -q flips the −2 octave only.
       const int j = nearest[k];  // this band's nearest band in the other bank
-      const Cx P0{P[k].re, P[k].im}, P1{align->P[j].re, align->P[j].im};
-      const Cx th{align->h[j].re, align->h[j].im}, tq{align->q[j].re, align->q[j].im};
+      const Cx P0{P.re[k], P.im[k]}, P1{align->P.re[j], align->P.im[j]};
+      const Cx th{align->h.re[j], align->h.im[j]}, tq{align->q.re[j], align->q.im[j]};
       const Cx o1 = mulConj(P0, hh), t1 = mulConj(P1, th);
       if (o1.re * t1.re + o1.im * t1.im < 0.f) {
         hh = {-hh.re, -hh.im};
         qq = {-qq.im, qq.re};
       }
-      auto cube = [](Cx c) noexcept { return mul(mul(c, c), c); };
       const Cx o2 = mulConj(P0, cube(qq)), t2 = mulConj(P1, cube(tq));
       if (o2.re * t2.re + o2.im * t2.im < 0.f) qq = {-qq.re, -qq.im};
     }
-    h[k] = {hh.re, hh.im};
-    q[k] = {qq.re, qq.im};
+    h.re[k] = hh.re;
+    h.im[k] = hh.im;
+    q.re[k] = qq.re;
+    q.im[k] = qq.im;
   }
   // The other bands keep their half / quarter phases locked to their peak's,
-  // so a peak moving to a neighbour band continues seamlessly.
+  // so a peak moving to a neighbour band continues seamlessly. (A band's peak
+  // is always a peak, so the gathered values are already final.)
   for (int k = 0; k < n; ++k) {
     const int p = peak[k];
-    if (p == k) continue;
-    const Cx hr = principalHalf(mulConj({w[k].re, w[k].im}, {w[p].re, w[p].im}));
-    const Cx hk = mul({h[p].re, h[p].im}, hr);
-    const Cx qk = mul({q[p].re, q[p].im}, principalHalf(hr));
-    h[k] = {hk.re, hk.im};
-    q[k] = {qk.re, qk.im};
+    gA.re[k] = w.re[p];
+    gA.im[k] = w.im[p];
+    gB.re[k] = h.re[p];
+    gB.im[k] = h.im[p];
+    gC.re[k] = q.re[p];
+    gC.im[k] = q.im[p];
+  }
+  for (int k = 0; k < n; ++k) {
+    const Cx hr = principalHalf(mulConj({w.re[k], w.im[k]}, {gA.re[k], gA.im[k]}));
+    const Cx hk = mul({gB.re[k], gB.im[k]}, hr);
+    const Cx qk = mul({gC.re[k], gC.im[k]}, principalHalf(hr));
+    const bool follows = peak[k] != k;
+    const float hr0 = h.re[k], hi0 = h.im[k], qr0 = q.re[k], qi0 = q.im[k];
+    h.re[k] = follows ? hk.re : hr0;
+    h.im[k] = follows ? hk.im : hi0;
+    q.re[k] = follows ? qk.re : qr0;
+    q.im[k] = follows ? qk.im : qi0;
   }
 }
 
 // Each peak's partial, from the peak band and its two neighbours weighted by
 // level (all three estimate the same partial), so a partial handing over to
 // the next band crossfades instead of stepping.
-float OctaveNode::Bank::synth(float g2, float g1, float u1, float u2) const noexcept {
+OPENAMP_OCTAVE_SIMD
+float OctaveNode::Bank::synth(float g2, float g1, float u1, float u2) noexcept {
+  // Every band's level-weighted octave term Re(P·c), vectorised...
+  for (int k = 0; k < n; ++k) {
+    const float wt = amp[k];
+    const Cx u{w.re[k], w.im[k]}, hk{h.re[k], h.im[k]}, qk{q.re[k], q.im[k]};
+    const Cx qc = conj(qk);
+    const Cx qc3 = mul(mul(qc, qc), qc);
+    const Cx u3 = mul(mul(u, u), u);
+    const float m1 = u1 * up1Mask[k], m2 = u2 * up2Mask[k];
+    const Cx c{g1 * hk.re + g2 * qc3.re + m1 * u.re + m2 * u3.re, -g1 * hk.im + g2 * qc3.im + m1 * u.im + m2 * u3.im};
+    term[k] = wt * (P.re[k] * c.re - P.im[k] * c.im);
+  }
+  // ...then each peak sums its own and its neighbours' terms.
   float wet = 0.f;
   for (int p = 0; p < n; ++p) {
     if (dir[p] != 0) continue;
@@ -213,15 +284,8 @@ float OctaveNode::Bank::synth(float g2, float g1, float u1, float u2) const noex
     float wsum = 0.f, part = 0.f;
     for (int k = lo; k <= hi; ++k) {
       if (k != p && peak[k] != p) continue;
-      const float wt = amp[k];
-      const Cx u{w[k].re, w[k].im}, hk{h[k].re, h[k].im}, qk{q[k].re, q[k].im};
-      const Cx qc = conj(qk);
-      const Cx qc3 = mul(mul(qc, qc), qc);
-      const Cx u3 = mul(mul(u, u), u);
-      const float m1 = u1 * up1Mask[k], m2 = u2 * up2Mask[k];
-      const Cx c{g1 * hk.re + g2 * qc3.re + m1 * u.re + m2 * u3.re, -g1 * hk.im + g2 * qc3.im + m1 * u.im + m2 * u3.im};
-      part += wt * (P[k].re * c.re - P[k].im * c.im);  // Re(P·c)
-      wsum += wt;
+      part += term[k];
+      wsum += amp[k];
     }
     if (wsum > 0.f) wet += part / wsum;
   }
@@ -230,9 +294,9 @@ float OctaveNode::Bank::synth(float g2, float g1, float u1, float u2) const noex
 
 void OctaveNode::Bank::sanitize() noexcept {
   for (int k = 0; k < n; ++k)
-    if (!std::isfinite(z[k].re) || !std::isfinite(z[k].im) || !std::isfinite(s1[k].re) || !std::isfinite(s1[k].im) ||
-        !std::isfinite(freq[k].re) || !std::isfinite(freq[k].im)) {
-      s1[k] = z[k] = P[k] = freq[k] = {0.f, 0.f};
+    if (!std::isfinite(z.re[k]) || !std::isfinite(z.im[k]) || !std::isfinite(s1.re[k]) || !std::isfinite(s1.im[k]) ||
+        !std::isfinite(freq.re[k]) || !std::isfinite(freq.im[k])) {
+      s1.re[k] = s1.im[k] = z.re[k] = z.im[k] = P.re[k] = P.im[k] = freq.re[k] = freq.im[k] = 0.f;
       amp[k] = 0.f;
     }
 }

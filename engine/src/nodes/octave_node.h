@@ -52,20 +52,26 @@ class OctaveNode final : public Node {
   void setFastPathForTest(int mode) noexcept { fastMode_ = mode; }
   float mixForTest() const noexcept { return mix_; }
 
-  struct C {
-    float re = 1.f, im = 0.f;
-  };
   // One filter bank and its partial tracking.
   struct Bank {
     struct Layout {
       double linStep, linTop, ratio, top, bottom, ampSmoothMs, freqSmoothMs;
     };
+    // A complex number per band, stored as two float arrays (real parts, then
+    // imaginary parts) so the per-band loops vectorise (SSE / AVX / NEON).
+    struct Cs {
+      std::array<float, kMaxBands> re{}, im{};
+    };
     int n = 0;
     // Per band: pole, the two stages' state, the partial estimate P, its unit
     // phasor, the tracked half / quarter phasors, the smoothed phase advance.
-    std::array<C, kMaxBands> pole{}, s1{}, z{}, P{}, w{}, h{}, q{}, freq{};
-    std::array<float, kMaxBands> fc{}, gainIn{}, amp{}, up1Mask{}, up2Mask{};
+    Cs pole, unitPole, s1, z, P, w, h, q, freq;
+    std::array<float, kMaxBands> fc{}, gainIn{}, invGain2{}, amp{}, up1Mask{}, up2Mask{};
     std::array<int, kMaxBands> dir{}, peak{}, nearest{};  // nearest: band of the other bank
+    // Scratch: values gathered from other bands (or the other bank) so the
+    // loops using them stay vectorisable, and synth's per-band terms.
+    Cs gA, gB, gC;
+    std::array<float, kMaxBands> term{};
     float ampSmooth = 0.f, freqSmooth = 0.f;
     void prepare(double sr, const Layout& l);
     void mapTo(const Bank& other);
@@ -74,7 +80,7 @@ class OctaveNode final : public Node {
     // Follow the peaks' half / quarter phases; if `align` is given, each peak
     // also takes the polarity of the other bank's band at its frequency.
     void track(const Bank* align) noexcept;
-    float synth(float g2, float g1, float u1, float u2) const noexcept;
+    float synth(float g2, float g1, float u1, float u2) noexcept;
     void sanitize() noexcept;
   };
 

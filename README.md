@@ -215,7 +215,11 @@ State (presets, imported models/IRs, MIDI map, session) lives in
     the fast bank), +2 octave 5–12 ms (20–35 ms). A held chord never brings
     the fast bank in. The +2 octave can dip 3–5 dB as it hands back (about
     10 dB on low E).
-  - About 10 % of the audio budget at 128-frame blocks (Ryzen 9 8945HS).
+  - Cost: about 55 µs per 64-sample block on a Ryzen 9 8945HS (4 % of the
+    budget), down from 142 µs. The per-band loops are vectorised: AVX2 where
+    the CPU has it (picked at load time, so the portable build gets it too),
+    otherwise SSE2 (77 µs), and NEON on ARM. The output is the same as before,
+    bit for bit, and the same on x86 and ARM.
 - **Tape echo block** (`tape`, in *+ Add after* under time): a Space Echo /
   Echoplex-style tape delay. Mono tape, stereo dry; the echoes come out on both
   sides.

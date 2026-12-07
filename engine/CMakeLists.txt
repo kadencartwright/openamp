@@ -86,6 +86,13 @@ target_include_directories(openamp_core PUBLIC src)
 target_link_libraries(openamp_core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,nam_core>" openamp::sndfile PFFFT::PFFFT Threads::Threads)
 target_compile_options(openamp_core PRIVATE ${OPENAMP_OPT_FLAGS} -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(openamp_core PUBLIC OPENAMP_VERSION="${PROJECT_VERSION}")
+# The octave block's per-band loops pick between two worked-out values instead
+# of branching; the compiler only vectorises that (SSE / AVX / NEON) if it may
+# assume float operations don't trap (no value changes: the engine never
+# enables FP exceptions). No fused multiply-adds either, so its output is the
+# same on every CPU (x86 with or without AVX2, ARM), bit for bit: fusing
+# differently in the scalar and vector code made ARM drift on chords.
+set_source_files_properties(src/nodes/octave_node.cpp PROPERTIES COMPILE_OPTIONS "-fno-trapping-math;-ffp-contract=off")
 
 if(OPENAMP_WITH_LV2)
   openamp_find_lib(openamp::lilv lilv/lilv.h lilv-0 lilv-0)
